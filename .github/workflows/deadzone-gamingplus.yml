@@ -149,7 +149,7 @@ jobs:
       - name: Pack Super
         run: |
           if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
-            python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" packing --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message "Packing Super" || true
+            python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" packaging --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message "Packing Super" || true
           fi
           python3 notify.py pack "$GITHUB_REPOSITORY" "$INPUT_URL" gamingplus "$BUILDER_NAME" "$BUILDER_ID" || true
           sudo -E bash packROM.sh 2>&1 | tee -a build_action.log
