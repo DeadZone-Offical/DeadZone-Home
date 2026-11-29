@@ -1,4 +1,5 @@
 name: DeadZone GamingPlus
+run-name: "DeadZone GamingPlus · ${{ inputs.request_id || github.run_id }} · ${{ inputs.builder_name || github.actor }}"
 
 on:
   workflow_dispatch:
@@ -13,6 +14,18 @@ on:
         type: string
       builder_id:
         description: 'Builder ID'
+        required: false
+        type: string
+      builder_username:
+        description: 'Builder username'
+        required: false
+        type: string
+      request_id:
+        description: 'Bot request ID'
+        required: false
+        type: string
+      callback_url:
+        description: 'Bot build event endpoint'
         required: false
         type: string
 
@@ -31,6 +44,9 @@ jobs:
       INPUT_URL: ${{ inputs.input_url }}
       BUILDER_NAME: ${{ inputs.builder_name }}
       BUILDER_ID: ${{ inputs.builder_id }}
+      DEADZONE_REQUEST_ID: ${{ inputs.request_id }}
+      DEADZONE_CALLBACK_URL: ${{ inputs.callback_url }}
+      DEADZONE_PROJECT: gamingplus
 
     steps:
       - name: Maximize build space
@@ -64,6 +80,8 @@ jobs:
           sparse-checkout: |
             /build.env
             /rclone.conf
+            /build_stage.py
+            /report_build_event.py
 
       - name: Load notification settings
         run: |
@@ -74,8 +92,20 @@ jobs:
             printf 'TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_CHANNEL_ID=%s\n' \
               "$TELEGRAM_BOT_TOKEN" "$TELEGRAM_RELEASE_GROUP_ID" >> "$GITHUB_ENV"
           fi
+          if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
+            [[ "$DEADZONE_REQUEST_ID" =~ ^gamingplus_[a-zA-Z0-9]{8,80}$ ]]
+            [[ "$DEADZONE_CALLBACK_URL" =~ ^https://[a-zA-Z0-9.-]+/build/events$ ]]
+            echo "::add-mask::$BUILD_PROGRESS_SECRET"
+            printf 'DEADZONE_EVENT_SECRET=%s\n' "${BUILD_PROGRESS_SECRET:?Missing build event secret}" >> "$GITHUB_ENV"
+          fi
           printf 'RCLONE_REMOTE_NAME=%s\nRCLONE_UPLOAD_DIR=%s\n' \
             "${RCLONE_REMOTE_NAME:?Missing Drive remote}" "${RCLONE_UPLOAD_DIR:?Missing Drive directory}" >> "$GITHUB_ENV"
+
+      - name: Report start to bot
+        if: ${{ inputs.request_id != '' }}
+        continue-on-error: true
+        run: |
+          python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" starting --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message 'Preparing GamingPlus build'
 
       - name: Set timezone
         run: sudo timedatectl set-timezone Africa/Cairo
@@ -111,10 +141,16 @@ jobs:
 
       - name: Build ROM
         run: |
+          if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
+            python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" building --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message "Building GamingPlus ROM" || true
+          fi
           sudo -E bash build.sh "$INPUT_URL" "$GITHUB_REPOSITORY" gamingplus "$BUILDER_NAME" "$BUILDER_ID" 2>&1 | tee -a build_action.log
 
       - name: Pack Super
         run: |
+          if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
+            python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" packing --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message "Packing Super" || true
+          fi
           python3 notify.py pack "$GITHUB_REPOSITORY" "$INPUT_URL" gamingplus "$BUILDER_NAME" "$BUILDER_ID" || true
           sudo -E bash packROM.sh 2>&1 | tee -a build_action.log
           test -s build/baserom/images/super.img
@@ -133,6 +169,9 @@ jobs:
           DEADZONE_RCLONE_CONFIG_BASE64: ${{ secrets.DEADZONE_RCLONE_CONFIG_BASE64 }}
         run: |
           set -euo pipefail
+          if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
+            python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" uploading --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message "Uploading GamingPlus ROM" || true
+          fi
           python3 notify.py upload "$GITHUB_REPOSITORY" "$INPUT_URL" gamingplus "$BUILDER_NAME" "$BUILDER_ID" || true
           config="$(mktemp)"
           trap 'rm -f "$config"' EXIT
@@ -157,8 +196,22 @@ jobs:
           remote_size="$(rclone --config="$config" lsjson --stat "$remote" | jq -r '.Size')"
           [[ "$local_size" == "$remote_size" ]]
           rclone --config="$config" link "$remote" > bin/ddevice/gdrive_link.txt || true
+          printf 'DEADZONE_RESULT_NAME=%s\nDEADZONE_FILE_SIZE=%s\n' "$filename" "$local_size" >> "$GITHUB_ENV"
           printf '### GamingPlus ROM uploaded\n\n- Device: %s\n- Version: %s\n- File: %s\n' \
             "$codename" "$version" "$filename" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report result to bot
+        if: ${{ always() && inputs.request_id != '' }}
+        continue-on-error: true
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          case "$JOB_STATUS" in
+            success) status=succeeded ;;
+            cancelled) status=cancelled ;;
+            *) status=failed ;;
+          esac
+          python3 "$GITHUB_WORKSPACE/runtime/report_build_event.py" "$status" --project gamingplus --message "GamingPlus build $status"
 
       - name: Send success notification
         if: success()
