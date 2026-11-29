@@ -1061,8 +1061,8 @@ jobs:
           google_status=0
           wait "$build_pid" || google_status=$?
           if (( google_status != 0 )); then
-            echo "::error::Stable build exited with status ${google_status}. See engine output and failure context below."
-            echo "::group::Stable build — last 100 lines (unfiltered)"
+            echo "::error::Stable build exited with status ${google_status}. See engine output below."
+            echo "::group::Stable build — last 100 lines"
             tail -n 100 "$log_path" | sed 's/^/[engine] /' || true
             echo "::endgroup::"
           fi
@@ -1124,8 +1124,8 @@ jobs:
           build_status=0
           wait "$build_pid" || build_status=$?
           if (( build_status != 0 )); then
-            echo "::error::ROM preparation exited with status ${build_status}. See engine output and failure context below."
-            echo "::group::ROM preparation — last 100 lines (unfiltered)"
+            echo "::error::ROM preparation exited with status ${build_status}. See engine output below."
+            echo "::group::ROM preparation — last 100 lines"
             tail -n 100 "$log_path" | sed 's/^/[engine] /' || true
             echo "::endgroup::"
           fi
@@ -1190,7 +1190,7 @@ jobs:
           wait "$pack_pid" || pack_status=$?
           if (( pack_status != 0 )); then
             echo "::error::packROM.sh failed with status ${pack_status}." >&2
-            echo "::group::Super rebuild — last 100 lines (unfiltered)"
+            echo "::group::packROM.sh — last 100 lines"
             tail -n 100 "$log_path" | sed 's/^/[engine] /' || true
             echo "::endgroup::"
             exit "$pack_status"
@@ -1289,7 +1289,7 @@ jobs:
           fi
           if (( upload_status != 0 )); then
             echo "::error::uploadROM.sh failed with status ${upload_status}." >&2
-            echo "::group::ROM packaging — last 100 lines (unfiltered)"
+            echo "::group::uploadROM.sh — last 100 lines"
             tail -n 100 "$log_path" | sed 's/^/[engine] /' || true
             echo "::endgroup::"
             exit "$upload_status"
@@ -1985,204 +1985,7 @@ jobs:
               detail_line="$(
                 tail -n 50 build_action.log \
                   | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' \
-                  | { grep -v '^[[:space:]]*                  | tail -n 1 \
-                  | head -c 400
-              )"
-            fi
-          fi
-          failure_message="DeadZone Stable ROM build failed."
-          case "$failed_stage" in
-            download)
-              failure_message="DeadZone Stable build failed at the download stage. Re-run the dispatch, or check the input URL."
-              ;;
-            classify)
-              failure_message="DeadZone Stable build failed at the ROM-format classification stage. The source archive is not a recognised payload / super / fastboot / OTA-DAT layout."
-              ;;
-            extract)
-              failure_message="DeadZone Stable build failed at the partition extraction stage. Inspect bin/extract/run_extract.sh logs; the extractor or a partition tool may be missing."
-              ;;
-            metadata)
-              # The metadata stage has two distinct failure modes
-              # the launcher has to distinguish:
-              #   1. The partition EROFS images could not be
-              #      unpacked so build.prop was never read. The
-              #      legacy fix was "install erofsfuse / vendor
-              #      bin/Linux/x86_64/extract.erofs". That fix
-              #      is in place (the toolchain chmod step is
-              #      mandatory) and the canonical symptom
-              #      (build_action.log shows zero "Extract:"
-              #      progress lines) no longer reproduces on
-              #      38063165985's lineage. We keep a short
-              #      pointer to it as a fallback, but it is no
-              #      longer the primary message.
-              #   2. The engine's own metadata persistence
-              #      step wrote a rom_metadata.json that its
-              #      reload-validator rejected, typically with
-              #      "Persisted metadata failed reload
-              #      validation — missing device.name" (the
-              #      symptom of run 38063165985, fixed in this
-              #      commit). That is an engine-internal bug
-              #      in bin/metadata/detect_props.sh, NOT
-              #      something the launcher can paper over by
-              #      substituting a device name. We refuse to
-              #      invent or silently backfill a device
-              #      name, because doing so would let the
-              #      build proceed against a wrong device
-              #      profile and produce a brick-prone ROM.
-              # The new message points the operator at the
-              #      engine's own log, names the failing
-              #      script, and does NOT ask the launcher
-              #      (or the operator) to invent a device
-              #      name. We still emit a short erofsfuse
-              #      fallback so an operator who cannot find
-              #      the persistence error in the log knows
-              #      what to look at next.
-              if [[ "$detail_line" == *"Persisted metadata"* || "$detail_line" == *"missing device."* || "$detail_line" == *"missing device\."* ]]; then
-                failure_message="DeadZone Stable build failed at the metadata persistence / validation stage: the engine wrote build/.deadzone/rom_metadata.json that its own reload-validator rejected ($detail_line). This is an engine bug in bin/metadata/detect_props.sh, not a launcher misconfiguration; do NOT invent or substitute a device name. Fix detect_props.sh so it persists a rom_metadata.json that satisfies the reload-validator (device.name, device.codename, and rom.version are all required)."
-              else
-                failure_message="DeadZone Stable build failed at the metadata stage. If the engine's log shows 'Persisted metadata failed reload validation', fix bin/metadata/detect_props.sh so it persists a valid rom_metadata.json (do NOT invent a device name). If the log shows partition EROFS images failed to unpack, install erofsfuse (apt) or vendor bin/Linux/x86_64/extract.erofs."
-              fi
-              ;;
-            super)
-              failure_message="DeadZone Stable build failed at the super-image inspection stage. The super.img / payload.bin layout was not parseable."
-              ;;
-            partitions)
-              failure_message="DeadZone Stable build failed at the partition preparation stage. Check the per-partition unpack errors in build_action.log."
-              ;;
-            mods)
-              failure_message="DeadZone Stable build failed at the mods stage. A mod script reported an error; check build_action.log for the failing mod."
-              ;;
-            repack)
-              failure_message="DeadZone Stable build failed at the repack stage. lpmake could not rebuild the super image from the staged partitions."
-              ;;
-            flash)
-              failure_message="DeadZone Stable build failed at the flash bundle generation stage. The final ZIP / META-INF could not be produced."
-              ;;
-            release)
-              failure_message="DeadZone Stable build failed at the release stage. The final ZIP did not pass the canonical naming / verification step."
-              ;;
-            upload)
-              failure_message="DeadZone Stable build failed at the upload stage. rclone could not deliver the final ZIP; check the rclone.conf secret and target."
-              ;;
-          esac
-          # Append the most relevant error line we extracted
-          # above, when the per-stage message does not already
-          # inline it. We do this for every stage, not just
-          # metadata, so the failure callback is uniformly
-          # useful. The truncation at 400 chars keeps the
-          # event payload under the bot's reasonable size
-          # limit.
-          if [[ -n "$detail_line" && "$failure_message" != *"$detail_line"* ]]; then
-            failure_message="$failure_message | last error: $detail_line"
-          fi
-          python3 "$runtime_dir/report_build_event.py" failed \
-            --project stable \
-            --message "$failure_message" || true
-
-      - name: "⛔ Send cancellation notification"
-        if: cancelled()
-        shell: bash
-        run: |
-          set -uo pipefail
-          if [[ -z "${DEADZONE_EVENT_SECRET:-}" && -s runtime/build.env ]]; then
-            set -a
-            # shellcheck disable=SC1091
-            source runtime/build.env
-            set +a
-            export DEADZONE_EVENT_SECRET="${BUILD_PROGRESS_SECRET:-}"
-          fi
-          if [[ -z "${DEADZONE_EVENT_SECRET:-}" ]]; then
-            echo '::warning::Terminal Stable event cannot be signed because the central event secret is unavailable.' >&2
-            exit 0
-          fi
-          if [[ ! -s runtime/report_build_event.py ]]; then
-            echo '::warning::Central runtime report_build_event.py is missing; skipping the terminal cancellation callback.' >&2
-            exit 0
-          fi
-          python3 runtime/report_build_event.py cancelled \
-            --project stable \
-            --message "DeadZone Stable ROM build cancelled." || true
-
-      # The final ROM is delivered ONLY through Google Drive
-      # (`rclone copyto` in the "☁️ Upload Stable ROM to Google
-      # Drive" step). Uploading the multi-GB Stable ZIP as a
-      # GitHub Actions artifact was removed: it duplicated the
-      # Drive delivery, consumed the repository's artifact
-      # storage quota, slowed down runner finalization (the
-      # uploader re-read the whole ZIP to compute SHA-256), and
-      # cluttered the run page with a second copy of a file
-      # that is already publicly downloadable from Drive.
-      #
-      # The same reasoning applies to the build log: the run
-      # log itself is retained by GitHub for the standard
-      # retention window, so shipping `build_action.log` as an
-      # artifact added no diagnostic value.
-
-      - name: "🔎 Stable failure details"
-        if: failure()
-        shell: bash
-        run: |
-          set -uo pipefail
-          log_path="$GITHUB_WORKSPACE/toolbuild/build_action.log"
-          if [[ -s "$log_path" ]]; then
-            echo "::group::Engine failure context — last 100 lines"
-            tail -n 100 "$log_path" | sed 's/^/[engine] /' || true
-            echo "::endgroup::"
-          else
-            echo "::warning::No engine log was produced; inspect the preceding failed step."
-          fi
-
-      - name: "🧽 Cleanup Stable workspace"
-        if: always()
-        shell: bash
-        run: |
-          set -uo pipefail
-          # `toolbuild` may be busy if Maximize-build-space mounted an
-          # LVM volume on it, and `runtime` may not exist if the
-          # private-runtime checkout failed before completing. Both
-          # conditions are expected after a failed Stable build, so the
-          # cleanup is best-effort and never fails the job.
-          #
-          # This step runs AFTER the
-          # "☁️ Upload Stable ROM to Google Drive" step, which reads
-          # the final ZIP from `toolbuild/artifact/`. If we umounted
-          # or `rm -rf`'d `toolbuild/` before that upload, rclone
-          # would have no file to copy (the LVM mount is gone, and
-          # the root-FS copy at `$GITHUB_WORKSPACE/out/` either
-          # does not exist or ENOSPC'd on a 6 GB Stable ZIP).
-          if mountpoint -q toolbuild 2>/dev/null; then
-            echo "Unmounting toolbuild (was a build-space mount point)"
-            sudo umount toolbuild || true
-          fi
-          rm -rf toolbuild runtime 2>/dev/null || true
-          rm -f toolbuild/rclone.conf 2>/dev/null || true
-          echo "Stable workspace cleanup complete"
-
-      - name: "📣 Build summary"
-        if: always()
-        shell: bash
-        env:
-          DZ_SUMMARY_PROJECT: "Stable"
-          DZ_JOB_STATUS: ${{ job.status }}
-          DZ_TIMING_TOKEN: ${{ github.token }}
-          DZ_SUMMARY_STAGES: |
-            Request validation|🧾 Validate controlled request|${{ steps.request.outcome }}
-            Toolchain preparation|🧰 Install Stable dependencies|${{ steps.deps.outcome }}
-            ROM preparation & modifications|🚀 Build Stable ROM (pre-refactor layout)|${{ steps.build_rom.outcome }}
-            Partition & super rebuild|📦 Pack Stable ROM (pre-refactor layout)|${{ steps.pack_rom.outcome }}
-            ROM packaging|📦 Stage and ZIP Stable ROM (pre-refactor layout)|${{ steps.package_rom.outcome }}
-            Artifact capture|🗂️ Capture Stable artifact|${{ steps.capture_rom.outcome }}
-            Google Drive upload & verification|☁️ Upload Stable ROM to Google Drive|${{ steps.upload_rom.outcome }}
-            Build, package & upload (integrated)|🚀 Build, release, and upload Stable ROM (refactored layout)|${{ steps.combined_rom.outcome }}
-            Release metadata|🗂️ Collect Stable artifact metadata|${{ steps.metadata.outcome }}
-            Release notification|✅ Send success notification|${{ steps.release.outcome }}
-        run: |
-          if [[ -f "$GITHUB_WORKSPACE/.github/scripts/deadzone_build_display.py" ]]; then
-            python "$GITHUB_WORKSPACE/.github/scripts/deadzone_build_display.py" summary || echo "::warning::Build summary unavailable."
-          else
-            printf "## DeadZone Build System\n\nBuild status: %s\n" "$DZ_JOB_STATUS" >> "$GITHUB_STEP_SUMMARY"
-          fi
- || true; } \
+                  | { grep -v '^[[:space:]]*$' || true; } \
                   | tail -n 1 \
                   | head -c 400
               )"
