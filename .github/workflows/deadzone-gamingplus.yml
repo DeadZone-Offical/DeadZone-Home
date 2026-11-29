@@ -58,6 +58,47 @@ jobs:
           remove-android: 'true'
           remove-haskell: 'true'
 
+      - name: Checkout DeadZone runtime
+        uses: actions/checkout@v5
+        with:
+          repository: DeadZone-Offical/DeadZone-File
+          ref: main
+          token: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
+          path: runtime
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /build.env
+            /rclone.conf
+            /build_stage.py
+            /report_build_event.py
+
+      - name: Load notification settings
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -e
+          source "$GITHUB_WORKSPACE/runtime/build.env"
+          if [[ -n "${TELEGRAM_BOT_TOKEN:-}" && -n "${TELEGRAM_RELEASE_GROUP_ID:-}" ]]; then
+            echo "::add-mask::$TELEGRAM_BOT_TOKEN"
+            printf 'TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_CHANNEL_ID=%s\n' \
+              "$TELEGRAM_BOT_TOKEN" "$TELEGRAM_RELEASE_GROUP_ID" >> "$GITHUB_ENV"
+          fi
+          if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
+            [[ "$DEADZONE_REQUEST_ID" =~ ^gamingplus_[a-zA-Z0-9]{8,80}$ ]]
+            [[ "$DEADZONE_CALLBACK_URL" =~ ^https://[a-zA-Z0-9.-]+/build/events$ ]]
+            echo "::add-mask::$BUILD_PROGRESS_SECRET"
+            printf 'DEADZONE_EVENT_SECRET=%s\n' "${BUILD_PROGRESS_SECRET:?Missing build event secret}" >> "$GITHUB_ENV"
+          fi
+          printf 'RCLONE_REMOTE_NAME=%s\nRCLONE_UPLOAD_DIR=%s\n' \
+            "${RCLONE_REMOTE_NAME:?Missing Drive remote}" "${RCLONE_UPLOAD_DIR:?Missing Drive directory}" >> "$GITHUB_ENV"
+
+      - name: Report start to bot
+        working-directory: ${{ github.workspace }}
+        if: ${{ inputs.request_id != '' }}
+        continue-on-error: true
+        run: |
+          python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" starting --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message 'Preparing GamingPlus build'
+
       - name: Checkout GamingPlus
         uses: actions/checkout@v5
         with:
@@ -80,61 +121,29 @@ jobs:
           persist-credentials: false
 
       - name: Prepare verified Fastboot generator
+        id: prepare_fastboot
         run: |
           set -euo pipefail
+          fail() {
+            printf '[ERROR] %s\n' "$1" | tee -a build_action.log
+            echo "::error::$1"
+            exit 1
+          }
           registry="$GITHUB_WORKSPACE/device-registry"
           count="$(find "$registry" -mindepth 3 -maxdepth 3 -type f -name flash.json | wc -l)"
-          (( count > 0 )) || { echo "::error::DeadZone-Devices has no supported device profiles"; exit 2; }
+          (( count > 0 )) || fail "DeadZone-Devices has no supported device profiles"
           echo "DEADZONE_DEVICE_REGISTRY=$registry" >> "$GITHUB_ENV"
           echo "DEADZONE_DEVICE_REGISTRY_SHA=$(git -C "$registry" rev-parse HEAD)" >> "$GITHUB_ENV"
           for binary in linux/fastboot macos/fastboot windows/fastboot.exe windows/adb.exe windows/AdbWinApi.dll windows/AdbWinUsbApi.dll windows/libwinpthread-1.dll; do
-            test -s "bin/script2flash/bin/$binary" || { echo "::error::Missing bundled platform tool: $binary"; exit 1; }
+            test -s "bin/script2flash/bin/$binary" || fail "Missing bundled platform tool: $binary"
           done
-          python3 -m compileall -q bin/script2flash/generate_flash_scripts.py bin/packaging bin/tools/device_registry.py bin/tools/partition_targets.py
-          for script in build.sh packROM.sh uploadROM.sh bin/ddevice/fetchINFO.sh bin/package/patchpackage.sh bin/package/NOTIFICATION_FIX/A17/PowerKeeper.sh bin/package/COREPATCH/jar_patcher_a17.sh; do
-            bash -n "$script"
+          python3 -m compileall -q bin/script2flash/generate_flash_scripts.py bin/packaging bin/tools/device_registry.py bin/tools/partition_targets.py || fail "Fastboot Python compilation failed"
+          for script in build.sh packROM.sh uploadROM.sh bin/ddevice/fetchINFO.sh bin/package/patchpackage.sh; do
+            test -f "$script" || fail "Missing required GamingPlus script: $script"
+            bash -n "$script" || fail "Shell syntax check failed: $script"
           done
-          python3 -m py_compile notify.py
+          python3 -m py_compile notify.py || fail "Notification Python compilation failed"
           echo "Loaded $count device/OS profiles using bundled GamingPlus Fastboot tools"
-
-      - name: Checkout DeadZone runtime
-        uses: actions/checkout@v5
-        with:
-          repository: DeadZone-Offical/DeadZone-File
-          ref: main
-          token: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
-          path: runtime
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /build.env
-            /rclone.conf
-            /build_stage.py
-            /report_build_event.py
-
-      - name: Load notification settings
-        run: |
-          set -e
-          source "$GITHUB_WORKSPACE/runtime/build.env"
-          if [[ -n "${TELEGRAM_BOT_TOKEN:-}" && -n "${TELEGRAM_RELEASE_GROUP_ID:-}" ]]; then
-            echo "::add-mask::$TELEGRAM_BOT_TOKEN"
-            printf 'TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_CHANNEL_ID=%s\n' \
-              "$TELEGRAM_BOT_TOKEN" "$TELEGRAM_RELEASE_GROUP_ID" >> "$GITHUB_ENV"
-          fi
-          if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
-            [[ "$DEADZONE_REQUEST_ID" =~ ^gamingplus_[a-zA-Z0-9]{8,80}$ ]]
-            [[ "$DEADZONE_CALLBACK_URL" =~ ^https://[a-zA-Z0-9.-]+/build/events$ ]]
-            echo "::add-mask::$BUILD_PROGRESS_SECRET"
-            printf 'DEADZONE_EVENT_SECRET=%s\n' "${BUILD_PROGRESS_SECRET:?Missing build event secret}" >> "$GITHUB_ENV"
-          fi
-          printf 'RCLONE_REMOTE_NAME=%s\nRCLONE_UPLOAD_DIR=%s\n' \
-            "${RCLONE_REMOTE_NAME:?Missing Drive remote}" "${RCLONE_UPLOAD_DIR:?Missing Drive directory}" >> "$GITHUB_ENV"
-
-      - name: Report start to bot
-        if: ${{ inputs.request_id != '' }}
-        continue-on-error: true
-        run: |
-          python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" starting --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message 'Preparing GamingPlus build'
 
       - name: Set timezone
         run: sudo timedatectl set-timezone Africa/Cairo
@@ -236,17 +245,29 @@ jobs:
             "$codename" "$version" "$filename" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report result to bot
+        working-directory: ${{ github.workspace }}
         if: ${{ always() && inputs.request_id != '' }}
         continue-on-error: true
         env:
           JOB_STATUS: ${{ job.status }}
+          PREPARE_OUTCOME: ${{ steps.prepare_fastboot.outcome }}
         run: |
+          if [[ ! -f "$GITHUB_WORKSPACE/runtime/report_build_event.py" || -z "${DEADZONE_EVENT_SECRET:-}" ]]; then
+            echo "::warning::Cannot report GamingPlus result: runtime or event secret unavailable"
+            exit 0
+          fi
+          if [[ -d "$GITHUB_WORKSPACE/toolbuild" ]]; then
+            cd "$GITHUB_WORKSPACE/toolbuild"
+          fi
           case "$JOB_STATUS" in
             success) status=succeeded ;;
             cancelled) status=cancelled ;;
             *) status=failed ;;
           esac
           message="GamingPlus build $status"
+          if [[ "$status" == failed && "$PREPARE_OUTCOME" == failure ]]; then
+            message="GamingPlus Fastboot preparation failed"
+          fi
           if [[ "$status" == failed && -f build_action.log ]]; then
             reason="$(grep -E '^\[BLOCKER\]|^\[ERROR\]|^DeadZone-Devices profile refused:' build_action.log | tail -n 1 | cut -c1-400 || true)"
             [[ -z "$reason" ]] || message="$reason"
