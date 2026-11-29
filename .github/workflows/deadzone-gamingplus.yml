@@ -91,6 +91,10 @@ jobs:
             test -s "bin/script2flash/bin/$binary" || { echo "::error::Missing bundled platform tool: $binary"; exit 1; }
           done
           python3 -m compileall -q bin/script2flash/generate_flash_scripts.py bin/packaging bin/tools/device_registry.py bin/tools/partition_targets.py
+          for script in build.sh packROM.sh uploadROM.sh bin/ddevice/fetchINFO.sh bin/package/patchpackage.sh bin/package/NOTIFICATION_FIX/A17/PowerKeeper.sh bin/package/COREPATCH/jar_patcher_a17.sh; do
+            bash -n "$script"
+          done
+          python3 -m py_compile notify.py
           echo "Loaded $count device/OS profiles using bundled GamingPlus Fastboot tools"
 
       - name: Checkout DeadZone runtime
@@ -170,7 +174,7 @@ jobs:
           if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
             python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" building --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message "Building GamingPlus ROM" || true
           fi
-          sudo env "PATH=$PWD/bin/Linux/x86_64:$PATH" "DEADZONE_DEVICE_REGISTRY=$DEADZONE_DEVICE_REGISTRY" "DEADZONE_DEVICE_REGISTRY_SHA=$DEADZONE_DEVICE_REGISTRY_SHA" "DEADZONE_REQUEST_ID=$DEADZONE_REQUEST_ID" "JAVA_HOME=$JAVA_HOME" bash build.sh "$INPUT_URL" "$GITHUB_REPOSITORY" gamingplus "$BUILDER_NAME" "$BUILDER_ID" 2>&1 | tee -a build_action.log
+          sudo env "PATH=$PWD/bin/Linux/x86_64:$PATH" "DEADZONE_DEVICE_REGISTRY=$DEADZONE_DEVICE_REGISTRY" "DEADZONE_DEVICE_REGISTRY_SHA=$DEADZONE_DEVICE_REGISTRY_SHA" "DEADZONE_REQUEST_ID=$DEADZONE_REQUEST_ID" "JAVA_HOME=$JAVA_HOME" "DEADZONE_MANAGED_NOTIFICATIONS=1" bash build.sh "$INPUT_URL" "$GITHUB_REPOSITORY" gamingplus "$BUILDER_NAME" "$BUILDER_ID" 2>&1 | tee -a build_action.log
 
       - name: Pack Super
         run: |
@@ -242,7 +246,12 @@ jobs:
             cancelled) status=cancelled ;;
             *) status=failed ;;
           esac
-          python3 "$GITHUB_WORKSPACE/runtime/report_build_event.py" "$status" --project gamingplus --message "GamingPlus build $status"
+          message="GamingPlus build $status"
+          if [[ "$status" == failed && -f build_action.log ]]; then
+            reason="$(grep -E '^\[BLOCKER\]|^\[ERROR\]|^DeadZone-Devices profile refused:' build_action.log | tail -n 1 | cut -c1-400 || true)"
+            [[ -z "$reason" ]] || message="$reason"
+          fi
+          python3 "$GITHUB_WORKSPACE/runtime/report_build_event.py" "$status" --project gamingplus --message "$message"
 
       - name: Send success notification
         if: ${{ success() && inputs.request_id == '' }}
