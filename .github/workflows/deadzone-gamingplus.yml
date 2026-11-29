@@ -79,8 +79,19 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # Reuse a pinned Stable flasher revision, not a moving engine branch.
-      - name: Checkout shared Stable Fastboot assets
+      - name: Check bundled Fastboot tools
+        id: bundled-fastboot
+        run: |
+          if [[ -s bin/script2flash/bin/linux/fastboot && -s bin/script2flash/bin/macos/fastboot && -s bin/script2flash/bin/windows/fastboot.exe ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Only binary platform-tools are fetched until the identical files are
+      # committed directly to GamingPlus. The generator and templates are local.
+      - name: Checkout missing Fastboot binaries from Stable
+        if: steps.bundled-fastboot.outputs.available != 'true'
         uses: actions/checkout@v4
         with:
           repository: DeadZone-Offical/DeadZone-Xiaomi-Stable
@@ -92,17 +103,7 @@ jobs:
           lfs: true
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            /bin/script2flash/generate_flash_scripts.py
-            /bin/script2flash/templates/
-            /bin/script2flash/partition_layout/
             /bin/script2flash/bin/
-            /bin/packaging/load_flash_manifest.py
-            /bin/packaging/deadzone_device_profile.py
-            /bin/packaging/deadzone_source_policy.py
-            /bin/packaging/sanitize_codename.py
-            /bin/packaging/recovery_profile_fallback.py
-            /bin/tools/device_registry.py
-            /bin/tools/partition_targets.py
 
       - name: Prepare verified Fastboot generator
         run: |
@@ -112,7 +113,11 @@ jobs:
           (( count > 0 )) || { echo "::error::DeadZone-Devices has no supported device profiles"; exit 2; }
           echo "DEADZONE_DEVICE_REGISTRY=$registry" >> "$GITHUB_ENV"
           echo "DEADZONE_DEVICE_REGISTRY_SHA=$(git -C "$registry" rev-parse HEAD)" >> "$GITHUB_ENV"
-          bash bin/packaging/import_stable_flasher.sh "$GITHUB_WORKSPACE/stable-flasher"
+          if [[ "${{ steps.bundled-fastboot.outputs.available }}" != "true" ]]; then
+            mkdir -p bin/script2flash/bin
+            cp -a "$GITHUB_WORKSPACE/stable-flasher/bin/script2flash/bin/." bin/script2flash/bin/
+          fi
+          python3 -m compileall -q bin/script2flash/generate_flash_scripts.py bin/packaging bin/tools/device_registry.py bin/tools/partition_targets.py
           echo "Loaded $count device/OS profiles"
 
       - name: Checkout DeadZone runtime
