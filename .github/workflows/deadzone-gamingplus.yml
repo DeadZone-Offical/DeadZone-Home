@@ -68,6 +68,53 @@ jobs:
           lfs: true
           persist-credentials: false
 
+      # Verified per-device, per-OS stock flash rules, identical registry to Stable.
+      - name: Checkout DeadZone-Devices
+        uses: actions/checkout@v4
+        with:
+          repository: DeadZone-Offical/DeadZone-Devices
+          ref: main
+          token: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
+          path: device-registry
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Reuse a pinned Stable flasher revision, not a moving engine branch.
+      - name: Checkout shared Stable Fastboot assets
+        uses: actions/checkout@v4
+        with:
+          repository: DeadZone-Offical/DeadZone-Xiaomi-Stable
+          ref: 81e6d0c019dcd103a73a7e65bdc63d15833cf743
+          token: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
+          path: stable-flasher
+          fetch-depth: 1
+          persist-credentials: false
+          lfs: true
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /bin/script2flash/generate_flash_scripts.py
+            /bin/script2flash/templates/
+            /bin/script2flash/partition_layout/
+            /bin/script2flash/bin/
+            /bin/packaging/load_flash_manifest.py
+            /bin/packaging/deadzone_device_profile.py
+            /bin/packaging/deadzone_source_policy.py
+            /bin/packaging/sanitize_codename.py
+            /bin/packaging/recovery_profile_fallback.py
+            /bin/tools/device_registry.py
+            /bin/tools/partition_targets.py
+
+      - name: Prepare verified Fastboot generator
+        run: |
+          set -euo pipefail
+          registry="$GITHUB_WORKSPACE/device-registry"
+          count="$(find "$registry" -mindepth 3 -maxdepth 3 -type f -name flash.json | wc -l)"
+          (( count > 0 )) || { echo "::error::DeadZone-Devices has no supported device profiles"; exit 2; }
+          echo "DEADZONE_DEVICE_REGISTRY=$registry" >> "$GITHUB_ENV"
+          echo "DEADZONE_DEVICE_REGISTRY_SHA=$(git -C "$registry" rev-parse HEAD)" >> "$GITHUB_ENV"
+          bash bin/packaging/import_stable_flasher.sh "$GITHUB_WORKSPACE/stable-flasher"
+          echo "Loaded $count device/OS profiles"
+
       - name: Checkout DeadZone runtime
         uses: actions/checkout@v4
         with:
