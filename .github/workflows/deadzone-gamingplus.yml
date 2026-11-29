@@ -53,13 +53,13 @@ jobs:
         uses: easimon/maximize-build-space@master
         with:
           swap-size-mb: 1024
-          root-reserve-mb: 512
+          root-reserve-mb: 8192
           remove-dotnet: 'true'
           remove-android: 'true'
           remove-haskell: 'true'
 
       - name: Checkout GamingPlus
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: DeadZone-Offical/DeadZone-Xiaomi-GamingPlus
           ref: main
@@ -70,7 +70,7 @@ jobs:
 
       # Verified per-device, per-OS stock flash rules, identical registry to Stable.
       - name: Checkout DeadZone-Devices
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: DeadZone-Offical/DeadZone-Devices
           ref: main
@@ -94,7 +94,7 @@ jobs:
           echo "Loaded $count device/OS profiles using bundled GamingPlus Fastboot tools"
 
       - name: Checkout DeadZone runtime
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: DeadZone-Offical/DeadZone-File
           ref: main
@@ -136,7 +136,7 @@ jobs:
         run: sudo timedatectl set-timezone Africa/Cairo
 
       - name: Install OpenJDK
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -160,6 +160,7 @@ jobs:
           chmod 600 "$GITHUB_WORKSPACE/runtime/rclone.conf" rclone.conf
 
       - name: Send start notification
+        if: inputs.request_id == ''
         continue-on-error: true
         run: |
           python3 notify.py start "$GITHUB_REPOSITORY" "$INPUT_URL" gamingplus "$BUILDER_NAME" "$BUILDER_ID"
@@ -169,22 +170,25 @@ jobs:
           if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
             python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" building --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message "Building GamingPlus ROM" || true
           fi
-          sudo -E bash build.sh "$INPUT_URL" "$GITHUB_REPOSITORY" gamingplus "$BUILDER_NAME" "$BUILDER_ID" 2>&1 | tee -a build_action.log
+          sudo env "PATH=$PWD/bin/Linux/x86_64:$PATH" "DEADZONE_DEVICE_REGISTRY=$DEADZONE_DEVICE_REGISTRY" "DEADZONE_DEVICE_REGISTRY_SHA=$DEADZONE_DEVICE_REGISTRY_SHA" "DEADZONE_REQUEST_ID=$DEADZONE_REQUEST_ID" "JAVA_HOME=$JAVA_HOME" bash build.sh "$INPUT_URL" "$GITHUB_REPOSITORY" gamingplus "$BUILDER_NAME" "$BUILDER_ID" 2>&1 | tee -a build_action.log
 
       - name: Pack Super
         run: |
           if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
             python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" packaging --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message "Packing Super" || true
           fi
-          python3 notify.py pack "$GITHUB_REPOSITORY" "$INPUT_URL" gamingplus "$BUILDER_NAME" "$BUILDER_ID" || true
-          sudo -E bash packROM.sh 2>&1 | tee -a build_action.log
+          if [[ -z "$DEADZONE_REQUEST_ID" ]]; then
+            python3 notify.py pack "$GITHUB_REPOSITORY" "$INPUT_URL" gamingplus "$BUILDER_NAME" "$BUILDER_ID" || true
+          fi
+          df -h / "$PWD"
+          sudo env "PATH=$PWD/bin/Linux/x86_64:$PATH" "DEADZONE_DEVICE_REGISTRY=$DEADZONE_DEVICE_REGISTRY" "DEADZONE_DEVICE_REGISTRY_SHA=$DEADZONE_DEVICE_REGISTRY_SHA" "DEADZONE_REQUEST_ID=$DEADZONE_REQUEST_ID" bash packROM.sh 2>&1 | tee -a build_action.log
           test -s build/baserom/images/super.img
 
       - name: Create ROM ZIP
         env:
           GAMINGPLUS_PACKAGE_ONLY: '1'
         run: |
-          sudo -E bash uploadROM.sh 2>&1 | tee -a build_action.log
+          sudo env "PATH=$PWD/bin/Linux/x86_64:$PATH" "DEADZONE_DEVICE_REGISTRY=$DEADZONE_DEVICE_REGISTRY" "DEADZONE_DEVICE_REGISTRY_SHA=$DEADZONE_DEVICE_REGISTRY_SHA" "DEADZONE_REQUEST_ID=$DEADZONE_REQUEST_ID" "GAMINGPLUS_PACKAGE_ONLY=1" bash uploadROM.sh 2>&1 | tee -a build_action.log
           filename="$(tr -d '\r\n' < bin/ddevice/output_zip.txt)"
           [[ "$filename" == "$(basename -- "$filename")" && "$filename" == *.zip ]]
           test -s "out/$filename"
@@ -197,7 +201,9 @@ jobs:
           if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
             python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" uploading --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message "Uploading GamingPlus ROM" || true
           fi
-          python3 notify.py upload "$GITHUB_REPOSITORY" "$INPUT_URL" gamingplus "$BUILDER_NAME" "$BUILDER_ID" || true
+          if [[ -z "$DEADZONE_REQUEST_ID" ]]; then
+            python3 notify.py upload "$GITHUB_REPOSITORY" "$INPUT_URL" gamingplus "$BUILDER_NAME" "$BUILDER_ID" || true
+          fi
           config="$(mktemp)"
           trap 'rm -f "$config"' EXIT
           if [[ -n "${DEADZONE_RCLONE_CONFIG_BASE64:-}" ]]; then
@@ -239,13 +245,13 @@ jobs:
           python3 "$GITHUB_WORKSPACE/runtime/report_build_event.py" "$status" --project gamingplus --message "GamingPlus build $status"
 
       - name: Send success notification
-        if: success()
+        if: ${{ success() && inputs.request_id == '' }}
         continue-on-error: true
         run: |
           python3 notify.py success "$GITHUB_REPOSITORY" "$INPUT_URL" gamingplus "$BUILDER_NAME" "$BUILDER_ID"
 
       - name: Send failure notification
-        if: failure()
+        if: ${{ failure() && inputs.request_id == '' }}
         continue-on-error: true
         env:
           NOTIFY_ERROR_LOG: build_action.log
@@ -256,7 +262,7 @@ jobs:
           fi
 
       - name: Send cancellation notification
-        if: cancelled()
+        if: ${{ cancelled() && inputs.request_id == '' }}
         continue-on-error: true
         run: |
           if [[ -f notify.py ]]; then
