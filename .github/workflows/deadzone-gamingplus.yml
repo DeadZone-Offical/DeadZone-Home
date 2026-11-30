@@ -207,6 +207,7 @@ jobs:
           test -s "out/$filename"
 
       - name: Upload ROM to Google Drive
+        timeout-minutes: 70
         env:
           DEADZONE_RCLONE_CONFIG_BASE64: ${{ secrets.DEADZONE_RCLONE_CONFIG_BASE64 }}
         run: |
@@ -217,32 +218,97 @@ jobs:
           if [[ -z "$DEADZONE_REQUEST_ID" ]]; then
             python3 notify.py upload "$GITHUB_REPOSITORY" "$INPUT_URL" gamingplus "$BUILDER_NAME" "$BUILDER_ID" || true
           fi
-          config="$(mktemp)"
-          trap 'rm -f "$config"' EXIT
+          umask 077
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          config="$tmp/rclone.conf"
+          fail() {
+            printf '[ERROR] %s\n' "$1" | tee -a build_action.log
+            echo "::error::$1"
+            exit 1
+          }
+          # Prefer the same secret used by the public Drive catalog.
           if [[ -n "${DEADZONE_RCLONE_CONFIG_BASE64:-}" ]]; then
-            printf '%s' "$DEADZONE_RCLONE_CONFIG_BASE64" | base64 -d > "$config"
+            printf '%s' "$DEADZONE_RCLONE_CONFIG_BASE64" | base64 -d > "$config" || fail "Invalid Drive configuration"
           else
             install -m 600 "$GITHUB_WORKSPACE/runtime/rclone.conf" "$config"
           fi
           chmod 600 "$config"
           filename="$(tr -d '\r\n' < bin/ddevice/output_zip.txt)"
-          codename="$(tr -d '\r\n' < bin/ddevice/device_f.txt)"
+          codename="$(tr -d '\r\n' < bin/ddevice/device_f.txt | tr '[:upper:]' '[:lower:]')"
           version="$(tr -d '\r\n' < bin/ddevice/base_rom_code.txt)"
-          [[ "$codename" =~ ^[a-zA-Z0-9_-]+$ ]]
-          if [[ "$version" =~ ^OS([1-4])\. ]]; then
-            os_folder="OS${BASH_REMATCH[1]}"
+          [[ "$filename" == "$(basename -- "$filename")" && "$filename" == *.zip && -s "out/$filename" ]] || fail "Missing GamingPlus ZIP"
+          [[ "$codename" =~ ^[a-z0-9_-]+$ ]] || fail "Invalid device codename"
+          if [[ "$version" =~ ^(OS[0-9]+)\. ]]; then
+            os_folder="${BASH_REMATCH[1]}"
+          elif [[ "$version" =~ ^[Vv]([0-9]+)\. ]]; then
+            os_folder="MIUI${BASH_REMATCH[1]}"
           else
-            os_folder="MIUI"
+            fail "Cannot derive OS folder from ROM version"
           fi
-          remote="${RCLONE_REMOTE_NAME}:${RCLONE_UPLOAD_DIR%/}/GamingPlus/$codename/$os_folder/$filename"
-          rclone --config="$config" copyto "out/$filename" "$remote" --checksum --stats 30s
+          root="${RCLONE_REMOTE_NAME}:${RCLONE_UPLOAD_DIR%/}"
+          remote="$root/GamingPlus/$codename/$os_folder/$filename"
+          flags=(--config "$config" --contimeout 30s --timeout 10m)
+          metadata=(--retries 3 --low-level-retries 5 --retries-sleep 30s)
+          # Do not silently deliver into a different Google account.
+          rclone "${flags[@]}" "${metadata[@]}" lsjson --stat "$root" > "$tmp/root.json" || fail "Cannot verify Drive destination"
+          jq -e '.IsDir == true and .ID == "10JPnmpweh7qDNMYRbijnG-uENb3EhQ4r"' "$tmp/root.json" >/dev/null || fail "Drive destination is not the verified DeadZone folder"
+          echo "[Drive] Destination: $remote"
           local_size="$(stat -c %s "out/$filename")"
-          remote_size="$(rclone --config="$config" lsjson --stat "$remote" | jq -r '.Size')"
-          [[ "$local_size" == "$remote_size" ]]
-          rclone --config="$config" link "$remote" > bin/ddevice/gdrive_link.txt || true
-          printf 'DEADZONE_RESULT_NAME=%s\nDEADZONE_FILE_SIZE=%s\n' "$filename" "$local_size" >> "$GITHUB_ENV"
-          printf '### GamingPlus ROM uploaded\n\n- Device: %s\n- Version: %s\n- File: %s\n' \
-            "$codename" "$version" "$filename" >> "$GITHUB_STEP_SUMMARY"
+          local_md5="$(md5sum "out/$filename" | awk '{print $1}')"
+          local_sha256="$(sha256sum "out/$filename" | awk '{print $1}')"
+          ram_mb="$(free -m | awk '/^Mem:/ {print int($7)}')"
+          if (( ram_mb >= 8192 )); then
+            chunk=256M; buffer=64M
+          elif (( ram_mb >= 4096 )); then
+            chunk=128M; buffer=32M
+          else
+            chunk=64M; buffer=16M
+          fi
+          echo "[Drive] Uploading | chunk $chunk | buffer $buffer"
+          # One transfer process; let rclone handle retry and chunk recovery.
+          if ! rclone "${flags[@]}" copyto "out/$filename" "$remote" --checksum \
+            --drive-chunk-size "$chunk" --buffer-size "$buffer" --transfers 1 --checkers 1 \
+            --retries 5 --low-level-retries 10 --retries-sleep 60s --stats 15s --stats-one-line --stats-log-level NOTICE 2>&1 | tee "$tmp/upload.log"; then
+            if grep -Eiq 'storageQuotaExceeded|dailyLimitExceeded|uploadLimitExceeded|invalid_grant|insufficientFilePermissions|permissionDenied|unknown flag' "$tmp/upload.log"; then
+              fail "Google Drive upload rejected; see upload error above"
+            fi
+            echo "[Drive] Transfer ended without confirmation; checking remote after cooldown"
+            sleep 60
+          fi
+          verified=0
+          for attempt in 1 2 3 4; do
+            echo "[Drive] Verifying file integrity | check $attempt/4"
+            if rclone "${flags[@]}" --retries 1 --low-level-retries 5 lsjson --stat --hash "$remote" > "$tmp/file.json" && \
+              jq -e --arg name "$filename" --arg md5 "$local_md5" --argjson size "$local_size" \
+                '.IsDir == false and .Name == $name and .Size == $size and ((.Hashes.MD5 // .Hashes.md5 // "") | ascii_downcase) == $md5' "$tmp/file.json" >/dev/null; then
+              verified=1
+              break
+            fi
+            if (( attempt < 4 )); then sleep $((30 * 2 ** (attempt - 1))); fi
+          done
+          (( verified == 1 )) || fail "Google Drive file integrity could not be confirmed"
+          echo "[Drive] Verified | filename, size and MD5 matched"
+          # A verified transfer is not a published release until a link exists.
+          drive_url=""
+          for attempt in 1 2 3; do
+            if rclone "${flags[@]}" "${metadata[@]}" link "$remote" > "$tmp/link.txt"; then
+              candidate="$(tail -n 1 "$tmp/link.txt" | tr -d '\r')"
+              if [[ "$candidate" =~ ^https://drive\.google\.com/(file/d/[A-Za-z0-9_-]+/[^[:space:]]*|open\?id=[A-Za-z0-9_-]+[^[:space:]]*|uc\?[^[:space:]]+)$ ]]; then
+                drive_url="$candidate"
+                break
+              fi
+            fi
+            echo "[Drive] Link unavailable | attempt $attempt/3"
+            if (( attempt < 3 )); then sleep $((30 * attempt)); fi
+          done
+          [[ -n "$drive_url" ]] || fail "ROM uploaded and verified, but Google Drive download link creation failed"
+          printf '%s\n' "$drive_url" > bin/ddevice/gdrive_link.txt
+          printf 'DEADZONE_RESULT_NAME=%s\nDEADZONE_FILE_SIZE=%s\nDEADZONE_INTEGRITY_SHA256=%s\nDEADZONE_UPLOAD_VERIFIED=1\nDEADZONE_GOOGLE_DRIVE_URL=%s\nDEADZONE_RELEASE_CODENAME=%s\nDEADZONE_RELEASE_OS=%s\nDEADZONE_RELEASE_ROM_VERSION=%s\n' \
+            "$filename" "$local_size" "$local_sha256" "$drive_url" "$codename" "$os_folder" "$version" >> "$GITHUB_ENV"
+          echo "[Drive] Download: $drive_url"
+          printf '### GamingPlus ROM uploaded\n\n- Device: %s\n- Version: %s\n- File: %s\n- Size: %s bytes\n- [Download ROM](%s)\n' \
+            "$codename" "$version" "$filename" "$local_size" "$drive_url" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report result to bot
         working-directory: ${{ github.workspace }}

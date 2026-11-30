@@ -15,6 +15,7 @@ on:
       - "🥷 DeadZone Ninja"
       - DeadZone-Xiaomi-Port
       - Deadzone-Stable
+      - DeadZone GamingPlus
     types:
       - completed
 
@@ -118,10 +119,11 @@ jobs:
           
           FOLDER_ID = "10JPnmpweh7qDNMYRbijnG-uENb3EhQ4r"
           REMOTE = "DeadZoneDrive:DeadZone"
-          PROJECTS = {"stable": "Stable", "lite": "Lite", "port": "Port", "ninja": "Ninja"}
+          PROJECTS = {"stable": "Stable", "lite": "Lite", "port": "Port", "ninja": "Ninja", "gamingplus": "GamingPlus"}
           DEVICE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
           OS_FOLDER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
           MAX_ARTIFACTS = 2000
+          MAX_CONSECUTIVE_LINK_FAILURES = 5
           
           
           def safe_link(url: str) -> bool:
@@ -204,13 +206,17 @@ jobs:
                   })
               if len(candidates) > MAX_ARTIFACTS:
                   raise ValueError("Drive contains more ROMs than the configured safe catalog limit")
+              print(f"Drive inventory: {len(candidates)} supported ROM ZIPs", flush=True)
               artifacts = []
+              consecutive_failures = 0
               for candidate in candidates:
                   cache_key = (candidate["id"], candidate["path"])
                   link = old_links.get(cache_key)
                   if not isinstance(link, str) or not safe_link(link):
                       destination = f"{REMOTE}/{candidate['path']}"
                       link = ""
+                      if consecutive_failures >= MAX_CONSECUTIVE_LINK_FAILURES:
+                          continue
                       # A transient sharing/API error for one ZIP must not
                       # prevent every other verified ROM from being indexed.
                       for attempt in range(2):
@@ -220,18 +226,34 @@ jobs:
                                    "--contimeout", "15s", "--timeout", "40s",
                                    "--retries", "2", "--low-level-retries", "2",
                                    "link", destination],
-                                  check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   text=True, timeout=90,
                               )
                               link = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
                               if safe_link(link):
                                   break
-                          except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                              print(f"::warning::Drive link retry {attempt + 1}/2 for {candidate['codename']} ({candidate['id']})")
+                          except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                              error = exc.stderr or ""
+                              if isinstance(error, bytes):
+                                  error = error.decode("utf-8", errors="replace")
+                              categories = (
+                                  ("API rate limit", r"429|rateLimitExceeded|too many requests"),
+                                  ("authentication or sharing permission", r"403|401|invalid_grant|insufficient|permission|forbidden|read.only"),
+                                  ("invalid rclone option", r"unknown flag|unknown command|invalid argument"),
+                                  ("network or backend", r"timeout|connection|50[0234]"),
+                              )
+                              reason = next((label for label, pattern in categories if re.search(pattern, error, re.I)), type(exc).__name__)
+                              print(f"::warning::Drive link retry {attempt + 1}/2 for {candidate['codename']}: {reason}", flush=True)
                       if not safe_link(link):
-                          print(f"::warning::Skipping unavailable public link for {candidate['codename']} ({candidate['id']}); next sync will retry")
+                          consecutive_failures += 1
+                          print(f"::warning::Skipping unavailable public link for {candidate['codename']}; next sync will retry")
+                          if consecutive_failures == MAX_CONSECUTIVE_LINK_FAILURES:
+                              print("::warning::Drive link service unavailable; pausing new link requests for this sync")
                           continue
+                      consecutive_failures = 0
                   artifacts.append({**candidate, "url": link})
+              if consecutive_failures >= MAX_CONSECUTIVE_LINK_FAILURES:
+                  raise ValueError("Drive link service unavailable; preserving previous catalog")
               if candidates and not artifacts:
                   raise ValueError("No public links could be verified; refusing to publish an empty catalog")
               artifacts.sort(key=lambda a: (a["modifiedAt"], a["name"]), reverse=True)
@@ -257,7 +279,8 @@ jobs:
               try:
                   sys.exit(produce(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])))
               except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-                  print(f"::error::Failed to build Drive catalog ({type(exc).__name__})", file=sys.stderr)
+                  reason = str(exc) if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError) else type(exc).__name__
+                  print(f"::error::Failed to build Drive catalog: {reason}", file=sys.stderr)
                   sys.exit(1)
           PY
 
