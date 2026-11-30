@@ -1,0 +1,107 @@
+name: DeadZone Online Activation
+on:
+  workflow_dispatch:
+    inputs:
+      device_id:
+        description: Hardware Device ID (public workflow; do not enter confidential identifiers)
+        required: true
+        type: string
+      action:
+        description: Activation action
+        type: choice
+        options:
+          - approve
+          - revoke
+        default: approve
+      days:
+        description: License duration in days (approval only)
+        type: number
+        default: 30
+
+permissions: {}
+concurrency:
+  group: deadzone-online-activation
+  cancel-in-progress: false
+
+jobs:
+  manage:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'DeadZone-Offical/DeadZone-Home'
+    runs-on: ubuntu-latest
+    environment: deadzone-activation
+    timeout-minutes: 5
+    steps:
+      - name: Check out private activation repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: DeadZone-Offical/DeadZone-Activation
+          ref: main
+          token: ${{ secrets.DZ_ACTIVATION_REPO_TOKEN }}
+          fetch-depth: 0
+          persist-credentials: true
+          path: activation
+      - name: Update private device registry
+        shell: bash
+        working-directory: activation
+        env:
+          LICENSE_KEY: ${{ secrets.DZ_ONLINE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          DEVICE_ID="$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["inputs"]["device_id"])')"
+          ACTION="$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["inputs"]["action"])')"
+          DAYS="$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["inputs"]["days"])')"
+          if [[ ! "$DEVICE_ID" =~ ^[A-Za-z0-9_-]{1,128}$ ]]; then
+            echo "::error::Invalid hardware device ID"
+            exit 1
+          fi
+          echo "::add-mask::$DEVICE_ID"
+          export DEVICE_ID
+          keyfile=""
+          trap 'if [[ -n "$keyfile" ]]; then rm -f -- "$keyfile" "$keyfile.pub"; fi' EXIT
+          if [[ "$ACTION" == "approve" ]]; then
+            if [[ ! "$DAYS" =~ ^[0-9]{1,4}$ ]] || (( 10#$DAYS < 1 || 10#$DAYS > 3650 )); then
+              echo "::error::Duration must be 1-3650 days"
+              exit 1
+            fi
+            if [[ -z "$LICENSE_KEY" ]]; then
+              echo "::error::Configure DZ_ONLINE_PRIVATE_KEY in the deadzone-activation environment"
+              exit 1
+            fi
+            umask 077
+            keyfile="$(mktemp "$RUNNER_TEMP/dz-online-key.XXXXXX")"
+            printf '%s\n' "$LICENSE_KEY" > "$keyfile"
+            openssl pkey -in "$keyfile" -check -noout >/dev/null
+            openssl pkey -in "$keyfile" -pubout > "$keyfile.pub"
+          elif [[ "$ACTION" != "revoke" ]]; then
+            echo "::error::Invalid action"
+            exit 1
+          fi
+          unset LICENSE_KEY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main --quiet
+            git reset --hard origin/main --quiet
+            if [[ "$ACTION" == "approve" ]]; then
+              python3 online.py approve --device "$DEVICE_ID" --days "$DAYS" --private "$keyfile"
+              python3 - "$keyfile.pub" <<'PY'
+          import os, sys, online
+          if not online.lookup(online.read_registry("approvals.json"), os.environ["DEVICE_ID"], sys.argv[1]):
+              raise SystemExit("Generated license did not verify")
+          PY
+            else
+              python3 online.py revoke --device "$DEVICE_ID"
+            fi
+            git add -- approvals.json
+            if git diff --cached --quiet; then
+              echo "Registry already up to date."
+              exit 0
+            fi
+            git commit --quiet -m "Update online device approval"
+            if git push --quiet origin HEAD:main; then
+              echo "Private registry updated successfully."
+              exit 0
+            fi
+            sleep "$attempt"
+          done
+          echo "::error::Could not update private registry; retry workflow"
+          exit 1
