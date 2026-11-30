@@ -250,9 +250,12 @@ jobs:
           remote="$root/GamingPlus/$codename/$os_folder/$filename"
           flags=(--config "$config" --contimeout 30s --timeout 10m)
           metadata=(--retries 3 --low-level-retries 5 --retries-sleep 30s)
-          # Do not silently deliver into a different Google account.
-          rclone "${flags[@]}" "${metadata[@]}" lsjson --stat "$root" > "$tmp/root.json" || fail "Cannot verify Drive destination"
-          jq -e '.IsDir == true and .ID == "10JPnmpweh7qDNMYRbijnG-uENb3EhQ4r"' "$tmp/root.json" >/dev/null || fail "Drive destination is not the verified DeadZone folder"
+          # Use the same directory listing as the working Drive Catalog.
+          # lsjson --stat on a directory may omit its Drive object ID.
+          [[ "$RCLONE_REMOTE_NAME" == "DeadZoneDrive" && "${RCLONE_UPLOAD_DIR%/}" == "DeadZone" ]] || fail "Unexpected Drive destination configuration"
+          rclone "${flags[@]}" "${metadata[@]}" lsjson --dirs-only "DeadZoneDrive:" > "$tmp/folders.json" || fail "Cannot list Drive destination folders"
+          jq -e 'any(.[]; .IsDir == true and .Name == "DeadZone" and .ID == "10JPnmpweh7qDNMYRbijnG-uENb3EhQ4r")' "$tmp/folders.json" >/dev/null || fail "Drive destination is not the verified DeadZone folder"
+          echo "[Drive] Verified NEW Google Drive folder ID"
           echo "[Drive] Destination: $remote"
           local_size="$(stat -c %s "out/$filename")"
           local_md5="$(md5sum "out/$filename" | awk '{print $1}')"
