@@ -178,52 +178,6 @@ jobs:
         run: |
           python3 notify.py start "$GITHUB_REPOSITORY" "$INPUT_URL" gamingplus "$BUILDER_NAME" "$BUILDER_ID"
 
-      - name: Check Google Drive before building
-        timeout-minutes: 15
-        run: |
-          set -euo pipefail
-          umask 077
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          config="$tmp/rclone.conf"
-          fail() {
-            printf '[ERROR] %s\n' "$1" | tee -a build_action.log
-            echo "::error::$1"
-            exit 1
-          }
-          # Single source of truth: private DeadZone-File runtime configuration.
-          [[ -s "$GITHUB_WORKSPACE/runtime/rclone.conf" ]] || fail "Missing central Drive configuration from DeadZone-File"
-          install -m 600 "$GITHUB_WORKSPACE/runtime/rclone.conf" "$config" || fail "Cannot install central Drive configuration"
-          chmod 600 "$config"
-          flags=(--config "$config" --contimeout 30s --timeout 10m --tpslimit 2 --tpslimit-burst 1)
-          [[ "$RCLONE_REMOTE_NAME" == "DeadZoneDrive" && "${RCLONE_UPLOAD_DIR%/}" == "DeadZone" ]] || fail "Unexpected Drive destination configuration"
-          # Do not print OAuth configuration or tokens.
-          if python3 -c 'import configparser,sys; c=configparser.ConfigParser(interpolation=None); c.read(sys.argv[1]); v=c.get("DeadZoneDrive","client_id",fallback="").strip(); sys.exit(0 if not v or v.startswith("202264815644-") else 1)' "$config"; then
-            echo "::warning::Drive uses shared OAuth or no custom client ID; configure a dedicated Google Cloud OAuth client in DeadZone-File/rclone.conf."
-          fi
-          # Root initialization can fail before rclone internal retries start.
-          drive_ready=0
-          for attempt in 1 2 3 4 5; do
-            if rclone "${flags[@]}" --retries 1 --low-level-retries 3 lsjson --dirs-only "DeadZoneDrive:" > "$tmp/folders.json" 2> "$tmp/drive-check.log"; then
-              drive_ready=1
-              break
-            fi
-            if grep -Eiq "invalid_grant|invalid_client|disabled_client|unauthorized_client|storageQuotaExceeded|dailyLimitExceeded|uploadLimitExceeded|insufficientFilePermissions|permissionDenied|unknown flag" "$tmp/drive-check.log"; then
-              fail "Google Drive authentication, permission or hard quota error; check Drive credentials and quota"
-            fi
-            if ! grep -Eiq "rate.?limit|quota exceeded|too many requests|(^|[^0-9])(429|500|502|503|504)([^0-9]|$)|timeout|temporar|connection reset|connection refused|unexpected EOF|TLS handshake" "$tmp/drive-check.log"; then
-              fail "Cannot access Google Drive destination; check remote configuration"
-            fi
-            if (( attempt < 5 )); then
-              delay=$((30 * 2 ** (attempt - 1) + RANDOM % 15))
-              echo "[Drive] API unavailable | attempt $attempt/5 | retry in ${delay}s"
-              sleep "$delay"
-            fi
-          done
-          (( drive_ready == 1 )) || fail "Google Drive API rate limit or temporary outage persisted; use a dedicated OAuth client and check project quota"
-          jq -e 'any(.[]; .IsDir == true and .Name == "DeadZone" and .ID == "10JPnmpweh7qDNMYRbijnG-uENb3EhQ4r")' "$tmp/folders.json" >/dev/null || fail "Drive destination is not the verified DeadZone folder"
-          echo "[Drive] Destination available | verified folder ID"
-
       - name: Build ROM
         run: |
           if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
@@ -287,36 +241,13 @@ jobs:
           else
             fail "Cannot derive OS folder from ROM version"
           fi
-          root="${RCLONE_REMOTE_NAME}:${RCLONE_UPLOAD_DIR%/}"
-          remote="$root/GamingPlus/$codename/$os_folder/$filename"
-          flags=(--config "$config" --contimeout 30s --timeout 10m --tpslimit 2 --tpslimit-burst 1)
-          metadata=(--retries 3 --low-level-retries 5 --retries-sleep 30s)
-          # Use the same directory listing as the working Drive Catalog.
-          # lsjson --stat on a directory may omit its Drive object ID.
+          # Direct upload as in Lite. Pin the existing DeadZone folder instead
+          # of enumerating My Drive or resolving the account root on every build.
           [[ "$RCLONE_REMOTE_NAME" == "DeadZoneDrive" && "${RCLONE_UPLOAD_DIR%/}" == "DeadZone" ]] || fail "Unexpected Drive destination configuration"
-          # Root initialization can fail before rclone internal retries start.
-          drive_ready=0
-          for attempt in 1 2 3 4 5; do
-            if rclone "${flags[@]}" --retries 1 --low-level-retries 3 lsjson --dirs-only "DeadZoneDrive:" > "$tmp/folders.json" 2> "$tmp/drive-check.log"; then
-              drive_ready=1
-              break
-            fi
-            if grep -Eiq "invalid_grant|invalid_client|disabled_client|unauthorized_client|storageQuotaExceeded|dailyLimitExceeded|uploadLimitExceeded|insufficientFilePermissions|permissionDenied|unknown flag" "$tmp/drive-check.log"; then
-              fail "Google Drive authentication, permission or hard quota error; check Drive credentials and quota"
-            fi
-            if ! grep -Eiq "rate.?limit|quota exceeded|too many requests|(^|[^0-9])(429|500|502|503|504)([^0-9]|$)|timeout|temporar|connection reset|connection refused|unexpected EOF|TLS handshake" "$tmp/drive-check.log"; then
-              fail "Cannot access Google Drive destination; check remote configuration"
-            fi
-            if (( attempt < 5 )); then
-              delay=$((30 * 2 ** (attempt - 1) + RANDOM % 15))
-              echo "[Drive] API unavailable | attempt $attempt/5 | retry in ${delay}s"
-              sleep "$delay"
-            fi
-          done
-          (( drive_ready == 1 )) || fail "Google Drive API rate limit or temporary outage persisted; use a dedicated OAuth client and check project quota"
-          jq -e 'any(.[]; .IsDir == true and .Name == "DeadZone" and .ID == "10JPnmpweh7qDNMYRbijnG-uENb3EhQ4r")' "$tmp/folders.json" >/dev/null || fail "Drive destination is not the verified DeadZone folder"
-          echo "[Drive] Verified NEW Google Drive folder ID"
-          echo "[Drive] Destination: $remote"
+          remote="${RCLONE_REMOTE_NAME}:GamingPlus/$codename/$os_folder/$filename"
+          flags=(--config "$config" --drive-root-folder-id 10JPnmpweh7qDNMYRbijnG-uENb3EhQ4r --contimeout 30s --timeout 10m --tpslimit 2 --tpslimit-burst 1)
+          metadata=(--retries 3 --low-level-retries 5 --retries-sleep 30s)
+          echo "[Drive] Destination: DeadZone/GamingPlus/$codename/$os_folder/$filename"
           local_size="$(stat -c %s "out/$filename")"
           local_md5="$(md5sum "out/$filename" | awk '{print $1}')"
           local_sha256="$(sha256sum "out/$filename" | awk '{print $1}')"
@@ -329,16 +260,26 @@ jobs:
             chunk=64M; buffer=16M
           fi
           echo "[Drive] Uploading | chunk $chunk | buffer $buffer"
-          # One transfer process; let rclone handle retry and chunk recovery.
-          if ! rclone "${flags[@]}" copyto "out/$filename" "$remote" --checksum \
-            --drive-chunk-size "$chunk" --buffer-size "$buffer" --transfers 1 --checkers 1 \
-            --retries 5 --low-level-retries 10 --retries-sleep 60s --stats 15s --stats-one-line --stats-log-level NOTICE 2>&1 | tee "$tmp/upload.log"; then
-            if grep -Eiq 'storageQuotaExceeded|dailyLimitExceeded|uploadLimitExceeded|invalid_grant|insufficientFilePermissions|permissionDenied|unknown flag' "$tmp/upload.log"; then
+          # One transfer at a time; retry only transient backend initialization failures.
+          for attempt in 1 2 3 4 5; do
+            if rclone "${flags[@]}" copyto "out/$filename" "$remote" --checksum \
+              --drive-chunk-size "$chunk" --buffer-size "$buffer" --transfers 1 --checkers 1 \
+              --retries 5 --low-level-retries 10 --retries-sleep 60s --stats 15s --stats-one-line --stats-log-level NOTICE 2>&1 | tee "$tmp/upload.log"; then
+              break
+            fi
+            if grep -Eiq "storageQuotaExceeded|dailyLimitExceeded|uploadLimitExceeded|invalid_grant|invalid_client|disabled_client|unauthorized_client|insufficientFilePermissions|permissionDenied|unknown flag" "$tmp/upload.log"; then
               fail "Google Drive upload rejected; see upload error above"
+            fi
+            if (( attempt < 5 )) && grep -Eiq "failed to create file system|couldn.t find root directory ID" "$tmp/upload.log" && grep -Eiq "rate.?limit|quota exceeded|too many requests|(^|[^0-9])(429|500|502|503|504)([^0-9]|$)|timeout|temporar|connection reset" "$tmp/upload.log"; then
+              delay=$((30 * 2 ** (attempt - 1) + RANDOM % 15))
+              echo "[Drive] API unavailable | attempt $attempt/5 | retry in ${delay}s"
+              sleep "$delay"
+              continue
             fi
             echo "[Drive] Transfer ended without confirmation; checking remote after cooldown"
             sleep 60
-          fi
+            break
+          done
           verified=0
           for attempt in 1 2 3 4; do
             echo "[Drive] Verifying file integrity | check $attempt/4"
