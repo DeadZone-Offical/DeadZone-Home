@@ -180,8 +180,6 @@ jobs:
 
       - name: Check Google Drive before building
         timeout-minutes: 15
-        env:
-          DEADZONE_RCLONE_CONFIG_BASE64: ${{ secrets.DEADZONE_RCLONE_CONFIG_BASE64 }}
         run: |
           set -euo pipefail
           umask 077
@@ -193,18 +191,15 @@ jobs:
             echo "::error::$1"
             exit 1
           }
-          # Prefer the same secret used by the public Drive catalog.
-          if [[ -n "${DEADZONE_RCLONE_CONFIG_BASE64:-}" ]]; then
-            printf '%s' "$DEADZONE_RCLONE_CONFIG_BASE64" | base64 -d > "$config" || fail "Invalid Drive configuration"
-          else
-            install -m 600 "$GITHUB_WORKSPACE/runtime/rclone.conf" "$config"
-          fi
+          # Single source of truth: private DeadZone-File runtime configuration.
+          [[ -s "$GITHUB_WORKSPACE/runtime/rclone.conf" ]] || fail "Missing central Drive configuration from DeadZone-File"
+          install -m 600 "$GITHUB_WORKSPACE/runtime/rclone.conf" "$config" || fail "Cannot install central Drive configuration"
           chmod 600 "$config"
           flags=(--config "$config" --contimeout 30s --timeout 10m --tpslimit 2 --tpslimit-burst 1)
           [[ "$RCLONE_REMOTE_NAME" == "DeadZoneDrive" && "${RCLONE_UPLOAD_DIR%/}" == "DeadZone" ]] || fail "Unexpected Drive destination configuration"
           # Do not print OAuth configuration or tokens.
           if python3 -c 'import configparser,sys; c=configparser.ConfigParser(interpolation=None); c.read(sys.argv[1]); v=c.get("DeadZoneDrive","client_id",fallback="").strip(); sys.exit(0 if not v or v.startswith("202264815644-") else 1)' "$config"; then
-            echo "::warning::Drive uses shared OAuth or no custom client ID; configure a dedicated Google Cloud OAuth client in DEADZONE_RCLONE_CONFIG_BASE64."
+            echo "::warning::Drive uses shared OAuth or no custom client ID; configure a dedicated Google Cloud OAuth client in DeadZone-File/rclone.conf."
           fi
           # Root initialization can fail before rclone internal retries start.
           drive_ready=0
@@ -259,8 +254,6 @@ jobs:
 
       - name: Upload ROM to Google Drive
         timeout-minutes: 70
-        env:
-          DEADZONE_RCLONE_CONFIG_BASE64: ${{ secrets.DEADZONE_RCLONE_CONFIG_BASE64 }}
         run: |
           set -euo pipefail
           if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
@@ -278,12 +271,9 @@ jobs:
             echo "::error::$1"
             exit 1
           }
-          # Prefer the same secret used by the public Drive catalog.
-          if [[ -n "${DEADZONE_RCLONE_CONFIG_BASE64:-}" ]]; then
-            printf '%s' "$DEADZONE_RCLONE_CONFIG_BASE64" | base64 -d > "$config" || fail "Invalid Drive configuration"
-          else
-            install -m 600 "$GITHUB_WORKSPACE/runtime/rclone.conf" "$config"
-          fi
+          # Single source of truth: private DeadZone-File runtime configuration.
+          [[ -s "$GITHUB_WORKSPACE/runtime/rclone.conf" ]] || fail "Missing central Drive configuration from DeadZone-File"
+          install -m 600 "$GITHUB_WORKSPACE/runtime/rclone.conf" "$config" || fail "Cannot install central Drive configuration"
           chmod 600 "$config"
           filename="$(tr -d '\r\n' < bin/ddevice/output_zip.txt)"
           codename="$(tr -d '\r\n' < bin/ddevice/device_f.txt | tr '[:upper:]' '[:lower:]')"
