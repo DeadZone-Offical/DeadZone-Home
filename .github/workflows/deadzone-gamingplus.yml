@@ -178,6 +178,57 @@ jobs:
         run: |
           python3 notify.py start "$GITHUB_REPOSITORY" "$INPUT_URL" gamingplus "$BUILDER_NAME" "$BUILDER_ID"
 
+      - name: Check Google Drive before building
+        timeout-minutes: 15
+        env:
+          DEADZONE_RCLONE_CONFIG_BASE64: ${{ secrets.DEADZONE_RCLONE_CONFIG_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          config="$tmp/rclone.conf"
+          fail() {
+            printf '[ERROR] %s\n' "$1" | tee -a build_action.log
+            echo "::error::$1"
+            exit 1
+          }
+          # Prefer the same secret used by the public Drive catalog.
+          if [[ -n "${DEADZONE_RCLONE_CONFIG_BASE64:-}" ]]; then
+            printf '%s' "$DEADZONE_RCLONE_CONFIG_BASE64" | base64 -d > "$config" || fail "Invalid Drive configuration"
+          else
+            install -m 600 "$GITHUB_WORKSPACE/runtime/rclone.conf" "$config"
+          fi
+          chmod 600 "$config"
+          flags=(--config "$config" --contimeout 30s --timeout 10m --tpslimit 2 --tpslimit-burst 1)
+          [[ "$RCLONE_REMOTE_NAME" == "DeadZoneDrive" && "${RCLONE_UPLOAD_DIR%/}" == "DeadZone" ]] || fail "Unexpected Drive destination configuration"
+          # Do not print OAuth configuration or tokens.
+          if python3 -c 'import configparser,sys; c=configparser.ConfigParser(interpolation=None); c.read(sys.argv[1]); v=c.get("DeadZoneDrive","client_id",fallback="").strip(); sys.exit(0 if not v or v.startswith("202264815644-") else 1)' "$config"; then
+            echo "::warning::Drive uses shared OAuth or no custom client ID; configure a dedicated Google Cloud OAuth client in DEADZONE_RCLONE_CONFIG_BASE64."
+          fi
+          # Root initialization can fail before rclone internal retries start.
+          drive_ready=0
+          for attempt in 1 2 3 4 5; do
+            if rclone "${flags[@]}" --retries 1 --low-level-retries 3 lsjson --dirs-only "DeadZoneDrive:" > "$tmp/folders.json" 2> "$tmp/drive-check.log"; then
+              drive_ready=1
+              break
+            fi
+            if grep -Eiq "invalid_grant|invalid_client|disabled_client|unauthorized_client|storageQuotaExceeded|dailyLimitExceeded|uploadLimitExceeded|insufficientFilePermissions|permissionDenied|unknown flag" "$tmp/drive-check.log"; then
+              fail "Google Drive authentication, permission or hard quota error; check Drive credentials and quota"
+            fi
+            if ! grep -Eiq "rate.?limit|quota exceeded|too many requests|(^|[^0-9])(429|500|502|503|504)([^0-9]|$)|timeout|temporar|connection reset|connection refused|unexpected EOF|TLS handshake" "$tmp/drive-check.log"; then
+              fail "Cannot access Google Drive destination; check remote configuration"
+            fi
+            if (( attempt < 5 )); then
+              delay=$((30 * 2 ** (attempt - 1) + RANDOM % 15))
+              echo "[Drive] API unavailable | attempt $attempt/5 | retry in ${delay}s"
+              sleep "$delay"
+            fi
+          done
+          (( drive_ready == 1 )) || fail "Google Drive API rate limit or temporary outage persisted; use a dedicated OAuth client and check project quota"
+          jq -e 'any(.[]; .IsDir == true and .Name == "DeadZone" and .ID == "10JPnmpweh7qDNMYRbijnG-uENb3EhQ4r")' "$tmp/folders.json" >/dev/null || fail "Drive destination is not the verified DeadZone folder"
+          echo "[Drive] Destination available | verified folder ID"
+
       - name: Build ROM
         run: |
           if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
@@ -248,12 +299,31 @@ jobs:
           fi
           root="${RCLONE_REMOTE_NAME}:${RCLONE_UPLOAD_DIR%/}"
           remote="$root/GamingPlus/$codename/$os_folder/$filename"
-          flags=(--config "$config" --contimeout 30s --timeout 10m)
+          flags=(--config "$config" --contimeout 30s --timeout 10m --tpslimit 2 --tpslimit-burst 1)
           metadata=(--retries 3 --low-level-retries 5 --retries-sleep 30s)
           # Use the same directory listing as the working Drive Catalog.
           # lsjson --stat on a directory may omit its Drive object ID.
           [[ "$RCLONE_REMOTE_NAME" == "DeadZoneDrive" && "${RCLONE_UPLOAD_DIR%/}" == "DeadZone" ]] || fail "Unexpected Drive destination configuration"
-          rclone "${flags[@]}" "${metadata[@]}" lsjson --dirs-only "DeadZoneDrive:" > "$tmp/folders.json" || fail "Cannot list Drive destination folders"
+          # Root initialization can fail before rclone internal retries start.
+          drive_ready=0
+          for attempt in 1 2 3 4 5; do
+            if rclone "${flags[@]}" --retries 1 --low-level-retries 3 lsjson --dirs-only "DeadZoneDrive:" > "$tmp/folders.json" 2> "$tmp/drive-check.log"; then
+              drive_ready=1
+              break
+            fi
+            if grep -Eiq "invalid_grant|invalid_client|disabled_client|unauthorized_client|storageQuotaExceeded|dailyLimitExceeded|uploadLimitExceeded|insufficientFilePermissions|permissionDenied|unknown flag" "$tmp/drive-check.log"; then
+              fail "Google Drive authentication, permission or hard quota error; check Drive credentials and quota"
+            fi
+            if ! grep -Eiq "rate.?limit|quota exceeded|too many requests|(^|[^0-9])(429|500|502|503|504)([^0-9]|$)|timeout|temporar|connection reset|connection refused|unexpected EOF|TLS handshake" "$tmp/drive-check.log"; then
+              fail "Cannot access Google Drive destination; check remote configuration"
+            fi
+            if (( attempt < 5 )); then
+              delay=$((30 * 2 ** (attempt - 1) + RANDOM % 15))
+              echo "[Drive] API unavailable | attempt $attempt/5 | retry in ${delay}s"
+              sleep "$delay"
+            fi
+          done
+          (( drive_ready == 1 )) || fail "Google Drive API rate limit or temporary outage persisted; use a dedicated OAuth client and check project quota"
           jq -e 'any(.[]; .IsDir == true and .Name == "DeadZone" and .ID == "10JPnmpweh7qDNMYRbijnG-uENb3EhQ4r")' "$tmp/folders.json" >/dev/null || fail "Drive destination is not the verified DeadZone folder"
           echo "[Drive] Verified NEW Google Drive folder ID"
           echo "[Drive] Destination: $remote"
