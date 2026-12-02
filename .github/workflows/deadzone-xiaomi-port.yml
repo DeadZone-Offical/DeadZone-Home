@@ -186,6 +186,40 @@ jobs:
           lfs: true
           persist-credentials: false
 
+      - name: Checkout verified device profiles
+        uses: actions/checkout@v5
+        with:
+          repository: DeadZone-Offical/DeadZone-Devices
+          token: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
+          ref: main
+          path: port-device-registry
+          persist-credentials: false
+
+      - name: Checkout shared GamingPlus Fastboot tools
+        uses: actions/checkout@v5
+        with:
+          repository: DeadZone-Offical/DeadZone-Xiaomi-GamingPlus
+          token: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
+          ref: 2313c5ea62f111fde55f62e5b0793af51b300573
+          path: port-fastboot-tools
+          lfs: true
+          persist-credentials: false
+
+      - name: Configure verified Port packaging
+        shell: bash
+        run: |
+          set -euo pipefail
+          registry="$GITHUB_WORKSPACE/port-device-registry"
+          tools="$GITHUB_WORKSPACE/port-fastboot-tools"
+          test -n "$(find "$registry" -mindepth 3 -maxdepth 3 -type f -name flash.json -print -quit)"
+          for binary in linux/fastboot macos/fastboot windows/fastboot.exe windows/adb.exe windows/AdbWinApi.dll windows/AdbWinUsbApi.dll windows/libwinpthread-1.dll; do
+            test -s "$tools/bin/script2flash/bin/$binary"
+          done
+          cp "$GITHUB_WORKSPACE/toolbuild/Version" "$tools/Version"
+          echo "DEADZONE_DEVICE_REGISTRY=$registry" >> "$GITHUB_ENV"
+          echo "DEADZONE_DEVICE_REGISTRY_SHA=$(git -C "$registry" rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "DEADZONE_GAMINGPLUS_TOOLS=$tools" >> "$GITHUB_ENV"
+
       - name: "Validate Port engine runtime regression tests"
         working-directory: toolbuild
         shell: bash
@@ -259,6 +293,7 @@ jobs:
               DEADZONE_PRESENTATION_OWNER DEADZONE_SOURCE_REPOSITORY
               DEADZONE_STOCK_ROM_URL DEADZONE_PORT_ROM_URL
               DEADZONE_BUILDER_NAME DEADZONE_BUILDER_ID DEADZONE_BUILDER_USERNAME
+              DEADZONE_DEVICE_REGISTRY DEADZONE_DEVICE_REGISTRY_SHA DEADZONE_GAMINGPLUS_TOOLS
               DEADZONE_ENABLE_SECONDARY_MIRRORS DEADZONE_UPLOAD_MAX_ATTEMPTS
               DEADZONE_UPLOAD_BASE_DELAY_SECONDS
               MEZO_CONTACT_LINK UPDATES_GROUP_LINK CHAT_GROUP_LINK
