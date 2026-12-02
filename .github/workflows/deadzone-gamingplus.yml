@@ -195,6 +195,14 @@ jobs:
 
       - name: Pack Super
         run: |
+          set -euo pipefail
+          codename="$(tr -d '\r\n' < bin/ddevice/device_f.txt | tr '[:upper:]' '[:lower:]')"
+          version="$(tr -d '\r\n' < bin/ddevice/base_rom_code.txt)"
+          if ! python3 bin/packaging/load_flash_manifest.py "$PWD" "$codename" "$version" \
+              | jq -e '.strict_stock == true' >/dev/null; then
+            echo "::error::Fastboot manifest incompatible with GamingPlus for $codename / $version."
+            exit 2
+          fi
           if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
             python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" packaging --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message "Packing Super" || true
           fi

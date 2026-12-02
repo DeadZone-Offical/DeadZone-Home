@@ -110,7 +110,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install -e ".[dev]"
-          python -m pytest -q tests/test_devices_registry_merge.py tests/test_prepare_stable_contract.py tests/test_publish_stable_only.py tests/test_push_stable_profile.py tests/test_push_device_registry.py tests/test_streaming_stock_inspect.py
+          python -m pytest -q tests/test_devices_registry_merge.py tests/test_prepare_stable_contract.py tests/test_publish_stable_only.py tests/test_push_stable_profile.py tests/test_push_device_registry.py tests/test_streaming_stock_inspect.py tests/test_official_stock_plan.py
           dz-inspector --version
 
       - name: Reserve disk space for stock archive
@@ -143,24 +143,52 @@ jobs:
           PY
           )
           ROM_PATH="roms/$ROM_FILENAME"
-          curl --fail --show-error --silent --location --retry 3 \
+          echo "[DEVICE] - Codename: ${ROM_FILENAME%%_*}"
+          echo "[DEVICE] - HyperOS: $OS_VERSION"
+          echo "[DOWNLOAD] - Source: $ROM_URL"
+          curl_exit=0
+          http=$(curl --fail --show-error --silent --location --retry 3 \
             --proto '=https' --proto-redir '=https' --max-redirs 5 \
-            --connect-timeout 20 --output "$ROM_PATH" "$ROM_URL"
+            --connect-timeout 20 --output "$ROM_PATH" --write-out '%{http_code}' "$ROM_URL") || curl_exit=$?
+          if [[ "$curl_exit" != 0 ]]; then
+            case "$curl_exit:$http" in
+              5:*|6:*|7:*|18:*|28:*|35:*|52:*|55:*|56:*|92:*|22:408|22:429|22:5[0-9][0-9])
+                echo "::error title=AutoDevices download can retry::Stock download failed (curl $curl_exit, HTTP $http)" ;;
+              *) echo "::error title=AutoDevices download needs review::Stock download failed (curl $curl_exit, HTTP $http)" ;;
+            esac
+            exit "$curl_exit"
+          fi
           test -s "$ROM_PATH"
           sha256sum "$ROM_PATH"
           df -h .
           echo "rom_path=$ROM_PATH" >> "$GITHUB_OUTPUT"
+          echo "[DOWNLOAD] - Stock ROM acquired"
 
       - name: Inspect real stock flash targets and LP metadata
         shell: bash
+        env:
+          ROM_PATH: ${{ steps.stock.outputs.rom_path }}
         run: |
           set -euo pipefail
           # Metadata-only path: stream a large .tgz exactly once. Never
           # extract the full Super image or any multi-gigabyte partition.
-          python -m scripts.inspect_stock_streaming \
-            "${{ steps.stock.outputs.rom_path }}" \
-            --output stock-manifest.json
+          if ! python -m scripts.inspect_stock_streaming "$ROM_PATH" --output stock-manifest.json \
+              2> "$RUNNER_TEMP/deadzone-inspect.err"; then
+            python - <<'PY'
+          import os
+          from pathlib import Path
+          prefix = "DeadZone streaming stock inspector refused: "
+          log = Path(os.environ["RUNNER_TEMP"]) / "deadzone-inspect.err"
+          detail = next((line.removeprefix(prefix) for line in log.read_text().splitlines()
+                         if line.startswith(prefix)), "Stock inspection failed; see job log")
+          detail = detail[:600].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print(f"::error title=AutoDevices inspection needs review::{detail}")
+          PY
+            exit 2
+          fi
           python -m json.tool stock-manifest.json > /dev/null
+          echo "[INSPECT] - Fastboot scripts analyzed"
+          echo "[INSPECT] - Partition targets and Super metadata verified"
 
       - name: Build verified OS contract without any remote registry
         shell: bash
@@ -190,6 +218,11 @@ jobs:
             --replace
           python stable/bin/packaging/import_verified_contract.py \
             --check-all --root stable/bin/DeadZone-Devices
+          code=$(jq -er .codename stable-contract/device-contract.json)
+          stock_build=$(jq -er .stock_build_id stable-contract/device-contract.json)
+          python stable/bin/packaging/load_flash_manifest.py stable "$code" "$stock_build" \
+            | jq -e '.strict_stock == true' >/dev/null
+          echo "[VALIDATE] - Device profile verified"
 
       - name: Stage verified four-file contract into Devices only
         id: scope
@@ -231,17 +264,23 @@ jobs:
             echo "Dry run: profile validated, no push."
             exit 0
           fi
+          publication_log="$RUNNER_TEMP/deadzone-publication.log"
           python -m scripts.push_device_registry \
             --registry-dir registry \
             --codename "${{ steps.scope.outputs.codename }}" \
             --os-version "${{ steps.scope.outputs.os_version }}" \
             --author-email "$COMMIT_AUTHOR_EMAIL" \
-            --max-attempts 5
+            --max-attempts 5 | tee "$publication_log"
+          if ! grep -q '^Published DeadZone-Devices ' "$publication_log"; then
+            exit 0
+          fi
           # This runs only after push_device_registry returns successfully.
           # The bot independently verifies this commit is on Devices/main
           # and that all four files are new, before posting in the group.
           echo "published=true" >> "$GITHUB_OUTPUT"
           echo "revision=$(git -C registry rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "[PUBLISH] - DeadZone-Devices updated"
+          echo "[SUCCESS] - Device support added"
 
       - name: Announce newly supported codename in DeadZoneDiscussion
         if: ${{ !inputs.dry_run && steps.published.outputs.published == 'true' }}
@@ -283,14 +322,16 @@ jobs:
         shell: bash
         env:
           CODE: ${{ steps.scope.outputs.codename }}
-          OS: ${{ steps.scope.outputs.os_version }}
+          OS: ${{ steps.scope.outputs.os_version || inputs.os_version }}
           PUBLISHED: ${{ steps.published.outputs.published }}
         run: |
           {
             echo "### DeadZone verified device publisher"
             echo "- Execution: DeadZone-Home"
-            echo "- Codename: ${CODE:-not verified}"
+            rom_file="${ROM_URL##*/}"
+            echo "- Codename: ${CODE:-${rom_file%%_*}}"
             echo "- HyperOS: ${OS:-not verified}"
+            echo "- Source ROM: $ROM_URL"
             echo "- Published: ${PUBLISHED:-false}"
             echo "- Job status: ${{ job.status }}"
           } >> "$GITHUB_STEP_SUMMARY"

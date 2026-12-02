@@ -1177,6 +1177,11 @@ jobs:
             echo "::error::Missing or invalid verified device profile for $profile_codename / $profile_version. Run SuperInspector before rebuilding."
             exit 2
           fi
+          if ! python3 bin/packaging/load_flash_manifest.py "$PWD" "$profile_codename" "$profile_version" \
+              | jq -e '.strict_stock == true' >/dev/null; then
+            echo "::error::Fastboot manifest incompatible with Stable for $profile_codename / $profile_version."
+            exit 2
+          fi
           # `tail --pid` mirrors the durable log to stdout and
           # exits as soon as the engine exits. `tee` is avoided
           # because it dies on SIGPIPE when the engine exits
