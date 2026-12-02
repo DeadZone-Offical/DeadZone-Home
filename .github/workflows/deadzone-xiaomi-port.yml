@@ -468,8 +468,23 @@ jobs:
             error_code="$(jq -r '.value | strings | select(test("^[a-z0-9_]+$"))' "$tmp/upload.json" 2>/dev/null || true)"
             fail "PixelDrain rejected upload (HTTP $http_status, ${error_code:-unknown_error})"
           fi
-          file_id="$(jq -er 'select(.success == true) | .id | strings | select(test("^[A-Za-z0-9]+$"))' "$tmp/upload.json")" ||
-            fail "PixelDrain returned no valid file ID"
+          file_id="$(jq -er 'select(.success != false) | .id | strings | select(test("^[A-Za-z0-9_-]{1,128}\\z"))' "$tmp/upload.json" 2>/dev/null)" || file_id=""
+          if [[ -z "$file_id" ]]; then
+            echo "[PixelDrain] HTTP 201 without a usable file ID; checking the upload account"
+            curl --fail --silent --show-error --connect-timeout 15 --max-time 45 \
+              --retry 2 --retry-all-errors --retry-delay 3 \
+              --user ":$PIXELDRAIN_API_KEY" --output "$tmp/files.json" \
+              "https://pixeldrain.com/api/user/files" ||
+              fail "PixelDrain accepted the upload but its account file list could not be read"
+            file_id="$(jq -er --arg name "$filename" --arg hash "$local_sha256" --argjson size "$local_size" '
+              [.files[] | select(.name == $name and .size == $size and .hash_sha256 == $hash and .availability == "")]
+              | sort_by(.date_upload) | reverse
+              | map(.id | strings | select(test("^[A-Za-z0-9_-]{1,128}\\z")))
+              | first // empty
+            ' "$tmp/files.json" 2>/dev/null)" ||
+              fail "PixelDrain accepted the upload but no matching available file was found by name, size and SHA-256"
+            echo "[PixelDrain] Recovered file ID from the account file list"
+          fi
           curl --fail --silent --show-error --connect-timeout 15 --max-time 30 \
             --retry 3 --retry-all-errors --retry-delay 5 --output "$tmp/info.json" "$api/$file_id/info" ||
             fail "PixelDrain file metadata unavailable for $file_id"
