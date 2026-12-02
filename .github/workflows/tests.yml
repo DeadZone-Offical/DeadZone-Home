@@ -324,7 +324,7 @@ jobs:
           assert '"sync_stable"' not in publish_text
           pub_steps = pub_job["steps"]
           checks = [s["with"] for s in pub_steps if s.get("uses", "").startswith("actions/checkout@")]
-          assert {s["repository"] for s in checks} == {"DeadZone-Offical/DeadZone-SuperInspector", "DeadZone-Offical/DeadZone-Xiaomi-Stable", "DeadZone-Offical/DeadZone-Devices"}
+          assert {s["repository"] for s in checks} == {"DeadZone-Offical/DeadZone-SuperInspector", "DeadZone-Offical/DeadZone-Xiaomi-Stable", "DeadZone-Offical/DeadZone-Xiaomi-GamingPlus", "DeadZone-Offical/DeadZone-Devices"}
           assert all(s["ref"] == "main" for s in checks)
           assert all(s.get("persist-credentials") is False for s in checks if s["repository"] != "DeadZone-Offical/DeadZone-Devices")
           assert "scripts.inspect_stock_streaming" in publish_text

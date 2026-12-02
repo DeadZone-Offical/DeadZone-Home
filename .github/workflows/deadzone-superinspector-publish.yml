@@ -92,6 +92,17 @@ jobs:
           token: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
           persist-credentials: false
 
+      - name: Checkout GamingPlus and Port profile reader
+        uses: actions/checkout@v4
+        with:
+          repository: DeadZone-Offical/DeadZone-Xiaomi-GamingPlus
+          ref: main
+          path: gamingplus
+          sparse-checkout: bin/packaging
+          fetch-depth: 1
+          token: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
+          persist-credentials: false
+
       - name: Checkout DeadZone-Devices/main (only publication target)
         uses: actions/checkout@v4
         with:
@@ -143,7 +154,6 @@ jobs:
           PY
           )
           ROM_PATH="roms/$ROM_FILENAME"
-          echo "[DEVICE] - Codename: ${ROM_FILENAME%%_*}"
           echo "[DEVICE] - HyperOS: $OS_VERSION"
           echo "[DOWNLOAD] - Source: $ROM_URL"
           curl_exit=0
@@ -187,6 +197,8 @@ jobs:
             exit 2
           fi
           python -m json.tool stock-manifest.json > /dev/null
+          code="$(jq -er .codename stock-manifest.json)"
+          echo "[DEVICE] - Codename: $code"
           echo "[INSPECT] - Fastboot scripts analyzed"
           echo "[INSPECT] - Partition targets and Super metadata verified"
 
@@ -222,7 +234,10 @@ jobs:
           stock_build=$(jq -er .stock_build_id stable-contract/device-contract.json)
           python stable/bin/packaging/load_flash_manifest.py stable "$code" "$stock_build" \
             | jq -e '.strict_stock == true' >/dev/null
-          echo "[VALIDATE] - Device profile verified"
+          DEADZONE_DEVICE_REGISTRY="$GITHUB_WORKSPACE/stable/bin/DeadZone-Devices" \
+            python gamingplus/bin/packaging/load_flash_manifest.py gamingplus "$code" "$stock_build" \
+            | jq -e '.strict_stock == true' >/dev/null
+          echo "[VALIDATE] - Device profile verified by Stable and the shared GamingPlus/Port loader"
 
       - name: Stage verified four-file contract into Devices only
         id: scope

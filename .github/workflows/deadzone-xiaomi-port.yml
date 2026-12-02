@@ -203,7 +203,7 @@ jobs:
         with:
           repository: DeadZone-Offical/DeadZone-Xiaomi-GamingPlus
           token: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
-          ref: 2313c5ea62f111fde55f62e5b0793af51b300573
+          ref: baccf2d18ceac5f6aa6fd23d8fa1e30284e07951
           path: port-fastboot-tools
           lfs: true
           persist-credentials: false
