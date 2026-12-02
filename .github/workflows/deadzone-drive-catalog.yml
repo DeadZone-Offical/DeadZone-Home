@@ -108,8 +108,10 @@ jobs:
           """
           from __future__ import annotations
 
+          from bisect import bisect_right
           import configparser
           import datetime as dt
+          import hashlib
           import json
           import re
           import sys
@@ -126,7 +128,7 @@ jobs:
           MAX_ARTIFACTS = 2000
           DRIVE_API = "https://www.googleapis.com/drive/v3/"
           RATE_LIMIT_REASONS = {"rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded"}
-          READ_INTERVAL_SECONDS = 0.25
+          READ_INTERVAL_SECONDS = 1
 
 
           class DriveUnavailable(Exception):
@@ -151,7 +153,8 @@ jobs:
               def read(path, fields, **params):
                   query = urlencode({"supportsAllDrives": "true", "fields": fields, **params})
                   request = Request(DRIVE_API + path + "?" + query, headers={"Authorization": "Bearer " + token})
-                  for delay in (0, 2, 4):
+                  issue = "Drive metadata temporarily unavailable"
+                  for delay in (0, 4, 12):
                       time.sleep(delay or READ_INTERVAL_SECONDS)
                       try:
                           with opener.open(request, timeout=12) as response:
@@ -163,9 +166,13 @@ jobs:
                                              json.loads(error.read(32768)).get("error", {}).get("errors", [])}
                               except (ValueError, TypeError, AttributeError):
                                   reasons = set()
-                          if error.code == 429 or reasons & RATE_LIMIT_REASONS or 500 <= error.code < 600:
+                          if error.code == 429 or reasons & RATE_LIMIT_REASONS:
+                              issue = "Drive API read rate limit"
                               continue
-                          if error.code == 404:
+                          if 500 <= error.code < 600:
+                              issue = f"Drive metadata HTTP {error.code}"
+                              continue
+                          if error.code == 404 or (error.code == 403 and "insufficientFilePermissions" in reasons):
                               return None
                           if error.code in (401, 403):
                               raise DriveUnavailable("Drive metadata or permission access denied") from None
@@ -174,7 +181,7 @@ jobs:
                           continue
                       except (ValueError, TypeError):
                           raise DriveUnavailable("Invalid Drive metadata response") from None
-                  raise DriveUnavailable("Drive API throttled or temporarily unavailable")
+                  raise DriveUnavailable(issue)
 
               return read
 
@@ -286,35 +293,53 @@ jobs:
               if len(candidates) > MAX_ARTIFACTS:
                   raise ValueError("Drive contains more ROMs than the configured safe catalog limit")
               print(f"Drive inventory: {len(candidates)} supported ROM ZIPs", flush=True)
-              candidates.sort(key=lambda a: (a["modifiedAt"], a["name"]), reverse=True)
-              read = drive_reader(config_path) if candidates else None
-              artifacts = []
-              private = 0
-              pending = 0
-              issue = ""
-              for candidate in candidates:
-                  if not issue:
-                      try:
-                          link = public_link(read, candidate["id"])
-                      except DriveUnavailable as exc:
-                          issue = str(exc)
-                          print(f"::warning::{issue}; preserving previously verified links for unchecked files", flush=True)
-                      else:
-                          if link:
-                              artifacts.append({**candidate, "url": link})
-                          else:
-                              private += 1
-                          continue
+              # Rotate through a stable order to avoid rechecking the same newest files
+              # after a quota error. The cursor stores only a hash, never a private ID.
+              def scan_key(candidate):
+                  priority = "0" if candidate["project"] == "Stable" else "1"
+                  return priority + hashlib.sha256(candidate["id"].encode("ascii")).hexdigest()
 
+              candidates.sort(key=scan_key)
+              scan_after = old.get("scanAfter", "")
+              if not isinstance(scan_after, str) or not re.fullmatch(r"[01][0-9a-f]{64}", scan_after):
+                  scan_after = ""
+              start = bisect_right([scan_key(candidate) for candidate in candidates], scan_after)
+              ordered = candidates[start:] + candidates[:start]
+              verified = {}
+              for candidate in candidates:
                   cached = old_links.get((candidate["id"], candidate["path"]))
                   if file_link(cached, candidate["id"]):
-                      artifacts.append({**candidate, "url": cached})
-                  else:
-                      pending += 1
+                      verified[candidate["id"]] = {**candidate, "url": cached}
 
-              print(f"Drive index: {len(artifacts)} public | {private} without public download | {pending} pending", flush=True)
-              if pending and not artifacts:
-                  raise ValueError("No verified links available; preserving previous catalog")
+              read = drive_reader(config_path) if candidates else None
+              checked = 0
+              unavailable = 0
+              for candidate in ordered:
+                  file_id = candidate["id"]
+                  try:
+                      link = public_link(read, file_id)
+                  except DriveUnavailable as exc:
+                      # Advance past the blocked item so it cannot starve the remaining
+                      # inventory. The next pass around the list will retry this item.
+                      scan_after = scan_key(candidate)
+                      print(f"::warning::{exc}; next sync will continue through the inventory", flush=True)
+                      break
+                  scan_after = scan_key(candidate)
+                  checked += 1
+                  if link:
+                      verified[file_id] = {**candidate, "url": link}
+                  else:
+                      verified.pop(file_id, None)
+                      unavailable += 1
+
+              if checked == len(candidates):
+                  scan_after = ""
+              artifacts = list(verified.values())
+              print(
+                  f"Drive index: {len(artifacts)} public | {checked} checked this run | "
+                  f"{unavailable} without public download | {len(candidates) - checked} unchecked",
+                  flush=True,
+              )
               artifacts.sort(key=lambda a: (a["modifiedAt"], a["name"]), reverse=True)
               now = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
               timestamp = old.get("generatedAt") if old.get("artifacts") == artifacts else now
@@ -324,6 +349,7 @@ jobs:
                   "sourceFolderId": FOLDER_ID,
                   "generatedAt": timestamp or now,
                   "artifacts": artifacts,
+                  **({"scanAfter": scan_after} if scan_after else {}),
               }
               output_path.parent.mkdir(parents=True, exist_ok=True)
               output_path.write_text(json.dumps(output, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
