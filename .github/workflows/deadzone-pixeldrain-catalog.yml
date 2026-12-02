@@ -1,0 +1,135 @@
+name: DeadZone PixelDrain ROM Catalog
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/deadzone-pixeldrain-catalog.yml
+  schedule:
+    - cron: "12,42 * * * *"
+  workflow_run:
+    workflows:
+      - DeadZone GamingPlus
+      - DeadZone-Xiaomi-Port
+      - Deadzone-Stable
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deadzone-pixeldrain-catalog-main
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout public metadata repository
+        uses: actions/checkout@v4
+        with:
+          repository: DeadZone-Offical/DeadZone-Offical
+          ref: main
+          path: catalog-repo
+          token: ${{ secrets.DEADZONE_PUBLIC_CATALOG_TOKEN || secrets.GH_TOKEN }}
+
+      - name: Index available ROMs from the upload account
+        shell: bash
+        env:
+          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
+        run: |
+          set -Eeuo pipefail
+          [[ -n "$PIXELDRAIN_API_KEY" ]] || { echo "::error::Missing PIXELDRAIN_API_KEY"; exit 1; }
+          umask 077
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl --fail --silent --show-error --connect-timeout 15 --max-time 90 \
+            --retry 3 --retry-all-errors --user ":$PIXELDRAIN_API_KEY" \
+            --output "$tmp/files.json" "https://pixeldrain.com/api/user/files"
+          python3 - "$tmp/files.json" catalog-repo/catalog/pixeldrain-catalog.json <<'PY'
+          import datetime as dt
+          import json
+          import re
+          import sys
+          from pathlib import Path
+
+          # Only canonical DeadZone ROM archive names are public. Never publish
+          # the account's other files or guess a device from an ambiguous name.
+          pattern = re.compile(
+              r"DeadZone_(GamingPlus|Stable|Port)_V\d+(?:\.\d+)*_"
+              r"([a-z0-9][a-z0-9-]{0,63})"
+              r"(?:_A\d{1,2}_(?:CN|GL|GLOBAL|EEA|EU|IN|ID|RU|TR|TW|JP|MI)(?:_\d{8})?)?\.zip",
+              re.I,
+          )
+          assert pattern.fullmatch("DeadZone_GamingPlus_V1.1_NEZHA_A17_CN_20261201.zip").group(2) == "NEZHA"
+          assert pattern.fullmatch("DeadZone_Port_V1.0_ZORN.zip")
+          assert not pattern.fullmatch("private_ZORN.zip")
+          projects = {"gamingplus": "GamingPlus", "stable": "Stable", "port": "Port"}
+          data = json.loads(Path(sys.argv[1]).read_text())
+          if not isinstance(data, dict) or data.get("success") is False or not isinstance(data.get("files"), list):
+              raise ValueError("Invalid PixelDrain account inventory")
+          artifacts = []
+          skipped = 0
+          for item in data["files"]:
+              if not isinstance(item, dict) or item.get("availability") != "":
+                  continue
+              name = item.get("name")
+              match = pattern.fullmatch(name) if isinstance(name, str) else None
+              if not match:
+                  if isinstance(name, str) and name.lower().startswith(("deadzone_gamingplus_", "deadzone_stable_", "deadzone_port_")):
+                      skipped += 1
+                  continue
+              ident, size, uploaded = item.get("id"), item.get("size"), item.get("date_upload")
+              if not isinstance(ident, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", ident) or type(size) is not int or size <= 0:
+                  continue
+              try:
+                  date = dt.datetime.fromisoformat(uploaded.replace("Z", "+00:00"))
+                  if date.tzinfo is None:
+                      continue
+                  timestamp = date.astimezone(dt.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+              except (AttributeError, TypeError, ValueError):
+                  continue
+              artifacts.append({
+                  "project": projects[match.group(1).lower()],
+                  "codename": match.group(2).lower(),
+                  "os": "unknown",
+                  "name": name,
+                  "size": size,
+                  "modifiedAt": timestamp,
+                  "url": "https://pixeldrain.com/u/" + ident,
+              })
+          artifacts.sort(key=lambda a: (a["modifiedAt"], a["url"]), reverse=True)
+          if len(artifacts) > 10000:
+              raise ValueError("PixelDrain inventory exceeds safe catalog limit")
+          output = Path(sys.argv[2])
+          try:
+              previous = json.loads(output.read_text())
+          except (OSError, ValueError):
+              previous = {}
+          now = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+          result = {"version": 1, "source": "DeadZonePixelDrain",
+                    "generatedAt": previous.get("generatedAt", now) if previous.get("artifacts") == artifacts else now,
+                    "artifacts": artifacts}
+          output.parent.mkdir(parents=True, exist_ok=True)
+          output.write_text(json.dumps(result, indent=2) + "\n")
+          print(f"PixelDrain: {len(artifacts)} available ROMs; {skipped} unrecognized DeadZone filenames")
+          PY
+
+      - name: Publish public metadata
+        working-directory: catalog-repo
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          git add -- catalog/pixeldrain-catalog.json
+          git diff --cached --quiet && exit 0
+          git -c user.name="MEZO" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "data(dz): sync available ROMs from PixelDrain"
+          for attempt in 1 2 3 4; do
+            git pull --rebase origin main
+            if git push origin HEAD:main; then exit 0; fi
+            sleep "$((attempt * 3))"
+          done
+          exit 1
