@@ -69,7 +69,6 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /build.env
-            /rclone.conf
             /build_stage.py
             /report_build_event.py
 
@@ -89,8 +88,18 @@ jobs:
             echo "::add-mask::$BUILD_PROGRESS_SECRET"
             printf 'DEADZONE_EVENT_SECRET=%s\n' "${BUILD_PROGRESS_SECRET:?Missing build event secret}" >> "$GITHUB_ENV"
           fi
-          printf 'RCLONE_REMOTE_NAME=%s\nRCLONE_UPLOAD_DIR=%s\n' \
-            "${RCLONE_REMOTE_NAME:?Missing Drive remote}" "${RCLONE_UPLOAD_DIR:?Missing Drive directory}" >> "$GITHUB_ENV"
+
+      - name: Check PixelDrain configuration
+        working-directory: ${{ github.workspace }}
+        env:
+          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
+        run: |
+          if [[ -z "$PIXELDRAIN_API_KEY" ]]; then
+            mkdir -p toolbuild
+            echo '[ERROR] Missing PIXELDRAIN_API_KEY Actions secret' > toolbuild/build_action.log
+            echo '::error::Missing PIXELDRAIN_API_KEY Actions secret'
+            exit 1
+          fi
 
       - name: Report start to bot
         working-directory: ${{ github.workspace }}
@@ -158,7 +167,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            aria2 jq rclone python-is-python3 wget python3 python3-pip \
+            aria2 jq python-is-python3 wget python3 python3-pip \
             lz4 xz-utils zlib1g-dev gcc g++ libc6 libstdc++6 \
             busybox zip unzip 7zip zipalign zstd bc erofs-utils erofsfuse \
             android-sdk-libsparse-utils xmlstarlet aapt rsync curl
@@ -170,7 +179,6 @@ jobs:
           chmod -R u+rwX bin
           find bin/Linux/x86_64 -type f -exec chmod u+x {} +
           chmod +x build.sh packROM.sh uploadROM.sh
-          chmod 600 "$GITHUB_WORKSPACE/runtime/rclone.conf" rclone.conf
 
       - name: Send start notification
         if: inputs.request_id == ''
@@ -206,29 +214,26 @@ jobs:
           [[ "$filename" == "$(basename -- "$filename")" && "$filename" == *.zip ]]
           test -s "out/$filename"
 
-      - name: Upload ROM to Google Drive
+      - name: Upload ROM to PixelDrain
         timeout-minutes: 70
+        env:
+          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
         run: |
           set -euo pipefail
           if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
-            python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" uploading --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message "Uploading GamingPlus ROM" || true
-          fi
-          if [[ -z "$DEADZONE_REQUEST_ID" ]]; then
+            python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" uploading --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message "Uploading GamingPlus ROM to PixelDrain" || true
+          else
             python3 notify.py upload "$GITHUB_REPOSITORY" "$INPUT_URL" gamingplus "$BUILDER_NAME" "$BUILDER_ID" || true
           fi
           umask 077
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
-          config="$tmp/rclone.conf"
           fail() {
             printf '[ERROR] %s\n' "$1" | tee -a build_action.log
             echo "::error::$1"
             exit 1
           }
-          # Single source of truth: private DeadZone-File runtime configuration.
-          [[ -s "$GITHUB_WORKSPACE/runtime/rclone.conf" ]] || fail "Missing central Drive configuration from DeadZone-File"
-          install -m 600 "$GITHUB_WORKSPACE/runtime/rclone.conf" "$config" || fail "Cannot install central Drive configuration"
-          chmod 600 "$config"
+          [[ -n "$PIXELDRAIN_API_KEY" ]] || fail "Missing PIXELDRAIN_API_KEY Actions secret"
           filename="$(tr -d '\r\n' < bin/ddevice/output_zip.txt)"
           codename="$(tr -d '\r\n' < bin/ddevice/device_f.txt | tr '[:upper:]' '[:lower:]')"
           version="$(tr -d '\r\n' < bin/ddevice/base_rom_code.txt)"
@@ -239,80 +244,35 @@ jobs:
           elif [[ "$version" =~ ^[Vv]([0-9]+)\. ]]; then
             os_folder="MIUI${BASH_REMATCH[1]}"
           else
-            fail "Cannot derive OS folder from ROM version"
+            fail "Cannot derive OS family from ROM version"
           fi
-          # Direct upload as in Lite. Pin the existing DeadZone folder instead
-          # of enumerating My Drive or resolving the account root on every build.
-          [[ "$RCLONE_REMOTE_NAME" == "DeadZoneDrive" && "${RCLONE_UPLOAD_DIR%/}" == "DeadZone" ]] || fail "Unexpected Drive destination configuration"
-          remote="${RCLONE_REMOTE_NAME}:GamingPlus/$codename/$os_folder/$filename"
-          flags=(--config "$config" --drive-root-folder-id 10JPnmpweh7qDNMYRbijnG-uENb3EhQ4r --contimeout 30s --timeout 10m --tpslimit 2 --tpslimit-burst 1)
-          metadata=(--retries 3 --low-level-retries 5 --retries-sleep 30s)
-          echo "[Drive] Destination: DeadZone/GamingPlus/$codename/$os_folder/$filename"
           local_size="$(stat -c %s "out/$filename")"
-          local_md5="$(md5sum "out/$filename" | awk '{print $1}')"
           local_sha256="$(sha256sum "out/$filename" | awk '{print $1}')"
-          ram_mb="$(free -m | awk '/^Mem:/ {print int($7)}')"
-          if (( ram_mb >= 8192 )); then
-            chunk=256M; buffer=64M
-          elif (( ram_mb >= 4096 )); then
-            chunk=128M; buffer=32M
-          else
-            chunk=64M; buffer=16M
+          encoded_name="$(jq -nr --arg name "$filename" '$name | @uri')"
+          api="https://pixeldrain.com/api/file"
+          echo "[PixelDrain] Uploading $filename ($local_size bytes)"
+          if ! http_status="$(curl --silent --show-error --connect-timeout 30 --max-time 3600 \
+            --user ":$PIXELDRAIN_API_KEY" --upload-file "out/$filename" \
+            --output "$tmp/upload.json" --write-out '%{http_code}' "$api/$encoded_name")"; then
+            fail "PixelDrain transfer failed before receiving a response"
           fi
-          echo "[Drive] Uploading | chunk $chunk | buffer $buffer"
-          # One transfer at a time; retry only transient backend initialization failures.
-          for attempt in 1 2 3 4 5; do
-            if rclone "${flags[@]}" copyto "out/$filename" "$remote" --checksum \
-              --drive-chunk-size "$chunk" --buffer-size "$buffer" --transfers 1 --checkers 1 \
-              --retries 5 --low-level-retries 10 --retries-sleep 60s --stats 15s --stats-one-line --stats-log-level NOTICE 2>&1 | tee "$tmp/upload.log"; then
-              break
-            fi
-            if grep -Eiq "storageQuotaExceeded|dailyLimitExceeded|uploadLimitExceeded|invalid_grant|invalid_client|disabled_client|unauthorized_client|insufficientFilePermissions|permissionDenied|unknown flag" "$tmp/upload.log"; then
-              fail "Google Drive upload rejected; see upload error above"
-            fi
-            if (( attempt < 5 )) && grep -Eiq "failed to create file system|couldn.t find root directory ID" "$tmp/upload.log" && grep -Eiq "rate.?limit|quota exceeded|too many requests|(^|[^0-9])(429|500|502|503|504)([^0-9]|$)|timeout|temporar|connection reset" "$tmp/upload.log"; then
-              delay=$((30 * 2 ** (attempt - 1) + RANDOM % 15))
-              echo "[Drive] API unavailable | attempt $attempt/5 | retry in ${delay}s"
-              sleep "$delay"
-              continue
-            fi
-            echo "[Drive] Transfer ended without confirmation; checking remote after cooldown"
-            sleep 60
-            break
-          done
-          verified=0
-          for attempt in 1 2 3 4; do
-            echo "[Drive] Verifying file integrity | check $attempt/4"
-            if rclone "${flags[@]}" --retries 1 --low-level-retries 5 lsjson --stat --hash "$remote" > "$tmp/file.json" && \
-              jq -e --arg name "$filename" --arg md5 "$local_md5" --argjson size "$local_size" \
-                '.IsDir == false and .Name == $name and .Size == $size and ((.Hashes.MD5 // .Hashes.md5 // "") | ascii_downcase) == $md5' "$tmp/file.json" >/dev/null; then
-              verified=1
-              break
-            fi
-            if (( attempt < 4 )); then sleep $((30 * 2 ** (attempt - 1))); fi
-          done
-          (( verified == 1 )) || fail "Google Drive file integrity could not be confirmed"
-          echo "[Drive] Verified | filename, size and MD5 matched"
-          # A verified transfer is not a published release until a link exists.
-          drive_url=""
-          for attempt in 1 2 3; do
-            if rclone "${flags[@]}" "${metadata[@]}" link "$remote" > "$tmp/link.txt"; then
-              candidate="$(tail -n 1 "$tmp/link.txt" | tr -d '\r')"
-              if [[ "$candidate" =~ ^https://drive\.google\.com/(file/d/[A-Za-z0-9_-]+/[^[:space:]]*|open\?id=[A-Za-z0-9_-]+[^[:space:]]*|uc\?[^[:space:]]+)$ ]]; then
-                drive_url="$candidate"
-                break
-              fi
-            fi
-            echo "[Drive] Link unavailable | attempt $attempt/3"
-            if (( attempt < 3 )); then sleep $((30 * attempt)); fi
-          done
-          [[ -n "$drive_url" ]] || fail "ROM uploaded and verified, but Google Drive download link creation failed"
-          printf '%s\n' "$drive_url" > bin/ddevice/gdrive_link.txt
-          printf 'DEADZONE_RESULT_NAME=%s\nDEADZONE_FILE_SIZE=%s\nDEADZONE_INTEGRITY_SHA256=%s\nDEADZONE_UPLOAD_VERIFIED=1\nDEADZONE_GOOGLE_DRIVE_URL=%s\nDEADZONE_RELEASE_CODENAME=%s\nDEADZONE_RELEASE_OS=%s\nDEADZONE_RELEASE_ROM_VERSION=%s\n' \
-            "$filename" "$local_size" "$local_sha256" "$drive_url" "$codename" "$os_folder" "$version" >> "$GITHUB_ENV"
-          echo "[Drive] Download: $drive_url"
-          printf '### GamingPlus ROM uploaded\n\n- Device: %s\n- Version: %s\n- File: %s\n- Size: %s bytes\n- [Download ROM](%s)\n' \
-            "$codename" "$version" "$filename" "$local_size" "$drive_url" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$http_status" != 201 ]]; then
+            error_code="$(jq -r '.value | strings | select(test("^[a-z0-9_]+$"))' "$tmp/upload.json" 2>/dev/null || true)"
+            fail "PixelDrain rejected upload (HTTP $http_status, ${error_code:-unknown_error})"
+          fi
+          file_id="$(jq -er 'select(.success == true) | .id | strings | select(test("^[A-Za-z0-9]+$"))' "$tmp/upload.json")" ||
+            fail "PixelDrain returned no valid file ID"
+          curl --fail --silent --show-error --connect-timeout 15 --max-time 30 \
+            --retry 3 --retry-all-errors --retry-delay 5 --output "$tmp/info.json" "$api/$file_id/info" ||
+            fail "PixelDrain file metadata unavailable for $file_id"
+          jq -e --arg name "$filename" --arg hash "$local_sha256" --argjson size "$local_size" \
+            '.success == true and .name == $name and .size == $size and .hash_sha256 == $hash and .availability == ""' "$tmp/info.json" >/dev/null ||
+            fail "PixelDrain file integrity or download availability could not be confirmed for $file_id"
+          result_url="https://pixeldrain.com/u/$file_id"
+          echo "[PixelDrain] Verified filename, size and SHA-256"
+          echo "[PixelDrain] Download: $result_url"
+          printf '### GamingPlus ROM uploaded\n\n- Device: %s\n- OS: %s\n- Version: %s\n- File: %s\n- Size: %s bytes\n- SHA-256: `%s`\n- [Download ROM](%s)\n' \
+            "$codename" "$os_folder" "$version" "$filename" "$local_size" "$local_sha256" "$result_url" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report result to bot
         working-directory: ${{ github.workspace }}
