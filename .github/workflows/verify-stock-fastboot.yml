@@ -1,0 +1,34 @@
+name: Verify regional stock Fastboot contracts
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/verify-stock-fastboot.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    name: Fastboot evidence · ${{ matrix.region }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - region: India
+            rom: https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS1.0.10.0.TKTINXM/pissarro_in_global_images_OS1.0.10.0.TKTINXM_20241231.0000.00_13.0_in_0eb2904056.tgz
+          - region: China
+            rom: https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS1.0.24.0.TKTCNXM/pissarro_images_OS1.0.24.0.TKTCNXM_20260313.0000.00_13.0_cn_f92004a27b.tgz
+          - region: Taiwan
+            rom: https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS1.0.12.0.TKTTWXM/pissarro_tw_global_images_OS1.0.12.0.TKTTWXM_20250417.0000.00_13.0_tw_345f3fa767.tgz
+          - region: Global
+            rom: https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS1.0.17.0.TKTMIXM/pissarro_global_images_OS1.0.17.0.TKTMIXM_20250401.0000.00_13.0_global_fbf41cd5ff.tgz
+    uses: ./.github/workflows/deadzone-superinspector-publish.yml
+    with:
+      rom_url: ${{ matrix.rom }}
+      os_version: OS1
+      dry_run: true
+    secrets: inherit

@@ -376,8 +376,8 @@ jobs:
           bash -n "$RUNNER_TEMP/port-root-env.sh"
           printf '#!/usr/bin/env bash\nexec /usr/bin/env -i "$@"\n' > "$temp_dir/sudo"
           chmod +x "$temp_dir/sudo"
-          PATH="$temp_dir:$PATH" RCLONE_REMOTE_NAME=fixture RCLONE_UPLOAD_DIR='folder with spaces' DEADZONE_CONTROLLED_BUILD=1 DEADZONE_REQUEST_ID=port_xiaomi_12345678 \
-            bash "$RUNNER_TEMP/port-root-env.sh" bash -c '[[ "$RCLONE_REMOTE_NAME" == fixture && "$RCLONE_UPLOAD_DIR" == "folder with spaces" && "$DEADZONE_CONTROLLED_BUILD" == 1 && "$DEADZONE_REQUEST_ID" == port_xiaomi_12345678 ]]'
+          PATH="$temp_dir:$PATH" DEADZONE_DEVICE_REGISTRY='registry with spaces' DEADZONE_GAMINGPLUS_TOOLS=tooling DEADZONE_CONTROLLED_BUILD=1 DEADZONE_REQUEST_ID=port_xiaomi_12345678 \
+            bash "$RUNNER_TEMP/port-root-env.sh" bash -c '[[ "$DEADZONE_DEVICE_REGISTRY" == "registry with spaces" && "$DEADZONE_GAMINGPLUS_TOOLS" == tooling && "$DEADZONE_CONTROLLED_BUILD" == 1 && "$DEADZONE_REQUEST_ID" == port_xiaomi_12345678 ]]'
 
       - name: "Checkout current private Port engine test sources"
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

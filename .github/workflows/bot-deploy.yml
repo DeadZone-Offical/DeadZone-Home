@@ -315,7 +315,7 @@ jobs:
           set -Eeuo pipefail
           npx wrangler d1 execute deadzone-bot --remote --json --command \
             "SELECT enabled, max_active, cursor, scan_after FROM dz_auto_control WHERE id=1;
-             SELECT stage, ts FROM dz_auto_tick WHERE id=1;
+             SELECT stage, datetime(ts / 1000, 'unixepoch') AS last_tick_utc FROM dz_auto_tick WHERE id=1;
              SELECT state, COUNT(*) AS jobs FROM dz_auto_jobs GROUP BY state;"
 
       - name: 🌐 Resolve Worker URL via Cloudflare API

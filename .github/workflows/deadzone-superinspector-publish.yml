@@ -4,6 +4,23 @@ name: DeadZone-SuperInspector · Verified Device Publisher
 run-name: "${{ inputs.request_id != '' && format('AutoDevices · {0}', inputs.request_id) || format('🧩 Inspect Stock · {0} · {1}', inputs.os_version, github.actor) }}"
 
 on:
+  workflow_call:
+    inputs:
+      request_id:
+        type: string
+        default: ""
+      rom_url:
+        type: string
+        required: true
+      os_version:
+        type: string
+        default: auto
+      build_id:
+        type: string
+        default: ""
+      dry_run:
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
       request_id:
@@ -199,6 +216,7 @@ jobs:
           python -m json.tool stock-manifest.json > /dev/null
           code="$(jq -er .codename stock-manifest.json)"
           echo "[DEVICE] - Codename: $code"
+          jq -r '"[DEVICE] - Compatible products: " + (.supported_codenames | join(" "))' stock-manifest.json
           echo "[INSPECT] - Fastboot scripts analyzed"
           echo "[INSPECT] - Partition targets and Super metadata verified"
 
