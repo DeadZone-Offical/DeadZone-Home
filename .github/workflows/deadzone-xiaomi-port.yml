@@ -112,6 +112,17 @@ jobs:
           persist-credentials: false
           fetch-depth: 1
 
+      - name: Check PixelDrain configuration
+        env:
+          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
+        run: |
+          if [[ -z "$PIXELDRAIN_API_KEY" ]]; then
+            mkdir -p toolbuild
+            echo '[ERROR] Missing PIXELDRAIN_API_KEY Actions secret' > toolbuild/build_action.log
+            echo '::error::Missing PIXELDRAIN_API_KEY Actions secret'
+            exit 1
+          fi
+
       - name: "🔐 Load DeadZone central runtime"
         uses: actions/checkout@v5
         with:
@@ -127,29 +138,21 @@ jobs:
         shell: bash
         env:
           DEADZONE_PRIVATE_READ_TOKEN: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
-          # Replaces the legacy central rclone.conf only when explicitly configured.
-          DEADZONE_RCLONE_CONFIG_BASE64: ${{ secrets.DEADZONE_RCLONE_CONFIG_BASE64 }}
+          DEADZONE_SKIP_DRIVE_CONFIG: "1"
         run: bash runtime/load-build.sh port_xiaomi
 
       - name: "🛡️ Validate Port engine runtime"
         shell: bash
         run: |
           set -Eeuo pipefail
-          # The fallback-mirror path is only usable when the central runtime
-          # actually shipped its uploader. Validate the file up front so a
-          # missing mirror is a clear configuration error rather than a late
-          # "No such file" in the middle of the upload step.
-          for runtime_file in build_stage.py report_build_event.py upload-mirrors.sh; do
+          for runtime_file in build_stage.py report_build_event.py; do
             [[ -s "runtime/${runtime_file}" ]] || {
               echo "::error::Central runtime file is missing or empty: ${runtime_file}"
-              echo "::error::The Port fallback mirror cannot run without it. Re-run after DeadZone-File@main provides it."
               exit 1
             }
           done
           required=(
             DEADZONE_ENGINE_REPOSITORY
-            RCLONE_REMOTE_NAME
-            RCLONE_UPLOAD_DIR
             BUILD_PROGRESS_SECRET
           )
           for variable_name in "${required[@]}"; do
@@ -287,15 +290,13 @@ jobs:
               PATH JAVA_HOME JAVA_HOME_17_X64
               GITHUB_ENV GITHUB_WORKSPACE GITHUB_REPOSITORY GITHUB_SERVER_URL
               GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_ACTIONS CI RUNNER_TEMP
-              RCLONE_REMOTE_NAME RCLONE_UPLOAD_DIR
+              PORT_PACKAGE_ONLY
               DEADZONE_REQUEST_ID DEADZONE_CALLBACK_URL DEADZONE_EVENT_SECRET
               DEADZONE_PROJECT DEADZONE_CONTROLLED_BUILD DEADZONE_CENTRAL_CONFIG
               DEADZONE_PRESENTATION_OWNER DEADZONE_SOURCE_REPOSITORY
               DEADZONE_STOCK_ROM_URL DEADZONE_PORT_ROM_URL
               DEADZONE_BUILDER_NAME DEADZONE_BUILDER_ID DEADZONE_BUILDER_USERNAME
               DEADZONE_DEVICE_REGISTRY DEADZONE_DEVICE_REGISTRY_SHA DEADZONE_GAMINGPLUS_TOOLS
-              DEADZONE_ENABLE_SECONDARY_MIRRORS DEADZONE_UPLOAD_MAX_ATTEMPTS
-              DEADZONE_UPLOAD_BASE_DELAY_SECONDS
               MEZO_CONTACT_LINK UPDATES_GROUP_LINK CHAT_GROUP_LINK
           )
           env_args=()
@@ -308,26 +309,14 @@ jobs:
           PORT_ROOT_ENV
           bash -n "$RUNNER_TEMP/port-root-env.sh"
 
-      - name: "☁️ Install central Rclone configuration"
+      - name: "Validate privileged Port runtime"
         working-directory: toolbuild
         run: |
           set -Eeuo pipefail
-          source_file="$GITHUB_WORKSPACE/runtime/rclone.conf"
-          target_file="$PWD/rclone.conf"
-          [[ -s "$source_file" ]] || {
-            echo "::error::Central rclone config missing or empty: $source_file"
-            exit 1
-          }
-          install -m 600 "$source_file" "$target_file"
-          if ! rclone --config="$target_file" listremotes | sed 's/:$//' | grep -Fxq "$RCLONE_REMOTE_NAME"; then
-            echo "::error::Central rclone.conf does not define expected remote: ${RCLONE_REMOTE_NAME}"
-            exit 1
-          fi
-          rclone version
           # Fail before the expensive build if sudo drops required runtime values.
           bash "$RUNNER_TEMP/port-root-env.sh" bash -c '
             set -euo pipefail
-            for name in RCLONE_REMOTE_NAME RCLONE_UPLOAD_DIR DEADZONE_REQUEST_ID DEADZONE_CALLBACK_URL DEADZONE_EVENT_SECRET GITHUB_ENV; do
+            for name in DEADZONE_REQUEST_ID DEADZONE_CALLBACK_URL DEADZONE_EVENT_SECRET GITHUB_ENV; do
               [[ -n "${!name:-}" ]] || { echo "::error::Missing privileged Port runtime value: $name"; exit 1; }
             done
             [[ "$DEADZONE_CONTROLLED_BUILD" == 1 && -w "$GITHUB_ENV" ]]
@@ -420,216 +409,80 @@ jobs:
             --request-id "$DEADZONE_REQUEST_ID" \
             --message "Port Super packed" || true
 
-      - name: "🗜️ Package and upload Google Drive"
-        id: upload_rom
+      - name: "🗜️ Create Port ROM ZIP"
         working-directory: toolbuild
         env:
-          DEADZONE_EVENT_SECRET: ${{ env.BUILD_PROGRESS_SECRET }}
+          PORT_PACKAGE_ONLY: '1'
         run: |
           set -Eeuo pipefail
-          # notify.py is a best-effort Telegram notifier. The engine already
-          # swallows its own delivery errors and returns 0, but if the file is
-          # missing or Python is unhappy a notification failure must not abort
-          # a build that is about to publish a finished artifact.
-          python3 notify.py upload "$DEADZONE_SOURCE_REPOSITORY" "$DEADZONE_STOCK_ROM_URL" "port" "$DEADZONE_BUILDER_NAME" "$DEADZONE_BUILDER_ID" || \
-            echo "::warning::Upload notification could not be delivered; continuing with the upload."
-          set +e
           bash "$RUNNER_TEMP/port-root-env.sh" bash bin/port/uploadROM.sh 2>&1 | tee -a build_action.log | python3 "$GITHUB_WORKSPACE/.github/scripts/deadzone_build_display.py" stream "ROM packaging"
-          google_status=${PIPESTATUS[0]}
-          set -e
-          printf 'DEADZONE_GOOGLE_UPLOAD_STATUS=%s\n' "$google_status" >> "$GITHUB_ENV"
-
-          mapfile -t final_zips < <(find "$PWD/out" -maxdepth 1 -type f -name 'DeadZone_Port_*.zip' -print 2>/dev/null)
-          if (( ${#final_zips[@]} != 1 )); then
-            echo "::error::Expected exactly one preserved final Port ZIP; found ${#final_zips[@]}" | tee -a build_action.log
+          filename="$(tr -d '\r\n' < bin/ddevice/output_zip.txt)"
+          [[ "$filename" =~ ^DeadZone_Port_[A-Za-z0-9._+-]+\.zip$ && -s "out/$filename" ]] || {
+            echo '[ERROR] Missing Port ZIP' | tee -a build_action.log
             exit 1
-          fi
-
-          final_zip="${final_zips[0]}"
-          final_name="$(basename "$final_zip")"
-          # Real SHA-256 of the preserved final ZIP. The bot's live
-          # panel renders it as the `checksum` field on the
-          # succeeded terminal event when the central reporter
-          # reads it from DEADZONE_INTEGRITY_SHA256.
-          final_sha256="$(sha256sum "$final_zip" | awk '{print $1}')"
-          final_size_bytes="$(stat -c '%s' "$final_zip")"
-          printf 'DEADZONE_RESULT_NAME=%s\nDEADZONE_FILE_SIZE=%s\nDEADZONE_INTEGRITY_SHA256=%s\n' \
-            "$final_name" "$final_size_bytes" "$final_sha256" >> "$GITHUB_ENV"
-
-          # `$GITHUB_ENV` is applied to *subsequent* steps only, so re-reading
-          # `DEADZONE_GOOGLE_UPLOAD_STATUS` here always returned empty and fell
-          # through to the failure default. That is what failed run 37216287331:
-          # the engine had already reported "Google Drive upload completed", and
-          # this branch then discarded that success. Trust the PIPESTATUS capture
-          # taken above and keep the env read only as a fallback.
-          google_status="${google_status:-${DEADZONE_GOOGLE_UPLOAD_STATUS:-1}}"
-
-          # A download URL is only usable if it is an absolute http(s) URL with a
-          # host. Rejecting anything else here is what stops a stray value such as
-          # "not-a-url" or a local path from being published as the result and
-          # handed to users by the bot.
-          is_valid_result_url() {
-            local candidate="${1:-}"
-            [[ -n "$candidate" ]] || return 1
-            [[ "$candidate" =~ ^https?://[A-Za-z0-9._-]+(:[0-9]+)?(/|\?|$) ]]
           }
 
-          # Strip secret query material from any URL before it reaches a log line
-          # or the step summary. Drive share links carry no token, but a mirror
-          # may hand back a signed URL, and this step echoes and exports whatever
-          # it is given. The replacement must discard the captured value
-          # entirely, not append a marker to it.
-          redact_url() {
-            sed -E 's#([?&](token|access_token|id_token|refresh_token|signature|key|secret|auth|password)=)[^&[:space:]]*#\1REDACTED#gI'
-          }
-
-          # Read a variable from the file the current step (and the engine child
-          # process) wrote. $GITHUB_ENV is only applied to *subsequent* steps, so
-          # these values are invisible to the environment of the running step.
-          read_from_github_env() {
-            local key="$1"
-            [[ -s "${GITHUB_ENV:-}" ]] || return 0
-            grep -E "^${key}=" "$GITHUB_ENV" | tail -n1 | cut -d= -f2- || true
-          }
-
-          # Drive coordinates, resolved on both paths: the mirror call below runs
-          # whether or not Drive succeeded, so these must never be left unbound
-          # under `set -u`.
-          codename=""
-          os_folder=""
-          for candidate in \
-            "$PWD/build/.port_state/stock/ddevice/device_f.txt" \
-            "$PWD/bin/port/stock_device_f.txt"; do
-            if [[ -s "$candidate" ]]; then
-              codename="$(tr '[:lower:]' '[:upper:]' < "$candidate" | sed 's/ /_/g' | tr -cd 'A-Za-z0-9._+-')"
-              [[ -n "$codename" ]] && break
-            fi
-          done
-          for candidate in \
-            "$PWD/build/.port_state/port/ddevice/base_rom_code.txt" \
-            "$PWD/bin/port/port_base_rom_code.txt"; do
-            if [[ -s "$candidate" ]]; then
-              rom_version="$(tr -d '\r\n' < "$candidate")"
-              if [[ "$rom_version" =~ ^(OS[0-9]+) ]]; then
-                os_folder="${BASH_REMATCH[1]}"
-              elif [[ "$rom_version" =~ ^[Vv]([0-9]+) ]]; then
-                os_folder="MIUI${BASH_REMATCH[1]}"
-              fi
-              [[ -n "$os_folder" ]] && break
-            fi
-          done
-
-          if [[ -n "$codename" && -n "$os_folder" ]]; then
-            echo "Resolved Port Drive coordinates: codename=${codename} os_folder=${os_folder}"
-          else
-            echo "::warning::Could not resolve Port Drive coordinates from engine state (codename='${codename}' os_folder='${os_folder}'); the mirror upload will be skipped."
-          fi
-
-          # Resolve the Drive link. Run 37229640251 failed here even though the
-          # upload had succeeded: the engine (DeadZone-xiaomi_Port uploadROM.sh)
-          # resolves the share link itself and exports it as
-          # DEADZONE_GOOGLE_DRIVE_URL, but the launcher ignored that value and
-          # re-derived the link with its own `rclone link`. That redundant call
-          # returned nothing, so the launcher discarded a valid URL, escalated to
-          # the mirror, received a no-op, and failed a published 9.9 GB artifact.
-          #
-          # Order of trust: the engine's own export first, then the launcher's
-          # re-derivation for engines that predate the export, and only then
-          # escalation to the mirror.
-          drive_url=""
-          if (( google_status == 0 )); then
-            candidate_url="$(read_from_github_env DEADZONE_GOOGLE_DRIVE_URL)"
-            if is_valid_result_url "$candidate_url"; then
-              drive_url="$candidate_url"
-              echo "Reusing the share link resolved by the upload engine."
-            elif [[ -n "$candidate_url" ]]; then
-              echo "::warning::The upload engine exported an unusable result URL; ignoring it and re-resolving."
-            else
-              if [[ -n "$codename" && -n "$os_folder" ]]; then
-                drive_remote="${RCLONE_REMOTE_NAME}:${RCLONE_UPLOAD_DIR%/}/Port/${codename}/${os_folder}/${final_name}"
-                set +e
-                candidate_url="$(rclone --config="$PWD/rclone.conf" link "$drive_remote" 2>/dev/null | tail -n1 | tr -d '\r' || true)"
-                set -e
-                if is_valid_result_url "$candidate_url"; then
-                  drive_url="$candidate_url"
-                fi
-              else
-                echo "::warning::Could not re-resolve the Drive link because the Port identity state is unavailable."
-              fi
-            fi
-
-            if [[ -n "$drive_url" ]]; then
-              printf 'DEADZONE_GOOGLE_DRIVE_URL=%s\nDEADZONE_RESULT_URL=%s\n' "$drive_url" "$drive_url" >> "$GITHUB_ENV"
-              echo "Google Drive URL: $(printf '%s' "$drive_url" | redact_url)"
-            else
-              echo "::warning::Google Drive upload succeeded but the share link could not be resolved."
-            fi
-          fi
-
-          # Secondary mirrors are attempted whenever Drive did not yield a usable
-          # public link.
-          #
-          # `upload-mirrors.sh` exits 0 as a deliberate no-op pass while
-          # DEADZONE_ENABLE_SECONDARY_MIRRORS is not "1", so its exit status
-          # cannot be used to decide whether a fallback actually served the
-          # artifact. Relying on it would report a build as published when
-          # nothing was uploaded at all. The only trustworthy signal is whether
-          # it published a URL, which it appends to $GITHUB_ENV.
-          mirror_status=0
-          mirror_url=""
-          if (( google_status != 0 )) || [[ -z "$drive_url" ]]; then
-            if [[ -n "$codename" && -n "$os_folder" ]]; then
-              echo "Google Drive is not a usable destination; attempting the configured fallback mirror."
-              set +e
-              bash "$GITHUB_WORKSPACE/runtime/upload-mirrors.sh" \
-                "Port" "$codename" "$os_folder" "$final_zip" "$final_name" \
-                2>&1 | tee -a build_action.log
-              mirror_status=${PIPESTATUS[0]}
-              set -e
-              # Read the mirror URLs straight out of the file the mirror helper
-              # just appended to. Reading the environment would not work: the
-              # GITHUB_ENV values are not visible until the next step.
-              mirror_url="$(read_from_github_env DEADZONE_SOURCEFORGE_URL)"
-              if ! is_valid_result_url "$mirror_url"; then
-                mirror_url="$(read_from_github_env DEADZONE_PIXELDRAIN_URL)"
-              fi
-              # A mirror that published something unparseable is treated the same
-              # as one that published nothing: the build has no usable download.
-              if [[ -n "$mirror_url" ]] && ! is_valid_result_url "$mirror_url"; then
-                echo "::warning::The fallback mirror published an unusable URL; it will not be advertised."
-                mirror_url=""
-              fi
-              if [[ -n "$mirror_url" ]]; then
-                # `upload-mirrors.sh` only promotes its own URL to
-                # DEADZONE_RESULT_URL when DEADZONE_SET_RESULT_URL=1, and it is
-                # invoked here precisely in the case where Drive did not produce
-                # a link. Export the flag and also write the URL directly so the
-                # downstream reporter and the build summary both see a download
-                # link regardless of the mirror helper's internal default.
-                export DEADZONE_SET_RESULT_URL=1
-                printf 'DEADZONE_RESULT_URL=%s\n' "$mirror_url" >> "$GITHUB_ENV"
-                echo "Fallback mirror published the artifact: $(printf '%s' "$mirror_url" | redact_url)"
-              else
-                echo "::warning::The fallback mirror reported status ${mirror_status} but published no URL."
-              fi
-            else
-              echo "::warning::Skipping the fallback mirror because the Port identity state is unavailable."
-            fi
-          else
-            echo "Google Drive succeeded; secondary mirrors are not required."
-          fi
-
-          # Terminal verdict. The artifact counts as published only when a Drive
-          # link or a mirror URL was actually produced; otherwise report which
-          # destinations were tried and fail.
-          if [[ -z "$drive_url" && -z "$mirror_url" ]]; then
-            if (( google_status != 0 )); then
-              echo "::error::No upload destination succeeded. Google Drive failed (status ${google_status}); the fallback mirror published no URL (DEADZONE_ENABLE_SECONDARY_MIRRORS=${DEADZONE_ENABLE_SECONDARY_MIRRORS:-0}). The artifact was built and checksummed but is not publicly reachable."
-            else
-              echo "::error::Google Drive reported success (status 0) but no shareable link could be resolved, and the fallback mirror published no URL. The artifact is not publicly reachable."
-            fi
+      - name: Upload ROM to PixelDrain
+        id: upload_rom
+        working-directory: toolbuild
+        timeout-minutes: 70
+        env:
+          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" uploading \
+            --project port_xiaomi --request-id "$DEADZONE_REQUEST_ID" \
+            --message "Uploading Port ROM to PixelDrain" || true
+          umask 077
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          fail() {
+            printf '[ERROR] %s\n' "$1" | tee -a build_action.log
+            echo "::error::$1"
             exit 1
+          }
+          [[ -n "$PIXELDRAIN_API_KEY" ]] || fail "Missing PIXELDRAIN_API_KEY Actions secret"
+          filename="$(tr -d '\r\n' < bin/ddevice/output_zip.txt)"
+          codename="$(tr -d '\r\n' < build/.port_state/stock/ddevice/device_f.txt | tr '[:upper:]' '[:lower:]')"
+          version="$(tr -d '\r\n' < build/.port_state/port/ddevice/base_rom_code.txt)"
+          [[ "$filename" == "$(basename -- "$filename")" && "$filename" == *.zip && -s "out/$filename" ]] || fail "Missing Port ZIP"
+          [[ "$codename" =~ ^[a-z0-9_-]+$ ]] || fail "Invalid device codename"
+          if [[ "$version" =~ ^(OS[0-9]+)\. ]]; then
+            os_folder="${BASH_REMATCH[1]}"
+          elif [[ "$version" =~ ^[Vv]([0-9]+)\. ]]; then
+            os_folder="MIUI${BASH_REMATCH[1]}"
+          else
+            fail "Cannot derive OS family from ROM version"
           fi
+          local_size="$(stat -c %s "out/$filename")"
+          local_sha256="$(sha256sum "out/$filename" | awk '{print $1}')"
+          encoded_name="$(jq -nr --arg name "$filename" '$name | @uri')"
+          api="https://pixeldrain.com/api/file"
+          echo "[PixelDrain] Uploading $filename ($local_size bytes)"
+          if ! http_status="$(curl --silent --show-error --connect-timeout 30 --max-time 3600 \
+            --user ":$PIXELDRAIN_API_KEY" --upload-file "out/$filename" \
+            --output "$tmp/upload.json" --write-out '%{http_code}' "$api/$encoded_name")"; then
+            fail "PixelDrain transfer failed before receiving a response"
+          fi
+          if [[ "$http_status" != 201 ]]; then
+            error_code="$(jq -r '.value | strings | select(test("^[a-z0-9_]+$"))' "$tmp/upload.json" 2>/dev/null || true)"
+            fail "PixelDrain rejected upload (HTTP $http_status, ${error_code:-unknown_error})"
+          fi
+          file_id="$(jq -er 'select(.success == true) | .id | strings | select(test("^[A-Za-z0-9]+$"))' "$tmp/upload.json")" ||
+            fail "PixelDrain returned no valid file ID"
+          curl --fail --silent --show-error --connect-timeout 15 --max-time 30 \
+            --retry 3 --retry-all-errors --retry-delay 5 --output "$tmp/info.json" "$api/$file_id/info" ||
+            fail "PixelDrain file metadata unavailable for $file_id"
+          jq -e --arg name "$filename" --arg hash "$local_sha256" --argjson size "$local_size" \
+            '.success == true and .name == $name and .size == $size and .hash_sha256 == $hash and .availability == ""' "$tmp/info.json" >/dev/null ||
+            fail "PixelDrain file integrity or download availability could not be confirmed for $file_id"
+          result_url="https://pixeldrain.com/u/$file_id"
+          printf 'DEADZONE_PIXELDRAIN_URL=%s\nDEADZONE_RESULT_URL=%s\nDEADZONE_RESULT_NAME=%s\nDEADZONE_FILE_SIZE=%s\nDEADZONE_INTEGRITY_SHA256=%s\n' \
+            "$result_url" "$result_url" "$filename" "$local_size" "$local_sha256" >> "$GITHUB_ENV"
+          echo "[PixelDrain] Verified filename, size and SHA-256"
+          echo "[PixelDrain] Download: $result_url"
+          printf '### Port ROM uploaded\n\n- Device: %s\n- OS: %s\n- Version: %s\n- File: %s\n- Size: %s bytes\n- SHA-256: `%s`\n- [Download ROM](%s)\n' \
+            "$codename" "$os_folder" "$version" "$filename" "$local_size" "$local_sha256" "$result_url" >> "$GITHUB_STEP_SUMMARY"
 
       - name: "✅ Report successful Port build"
         id: release
@@ -714,7 +567,7 @@ jobs:
             Toolchain preparation|🧰 Install Port dependencies|${{ steps.deps.outcome }}
             Stock & port preparation|🔂 Build Stock + Port ROM|${{ steps.build_rom.outcome }}
             Partition & super rebuild|📦 Pack Port ROM|${{ steps.pack_rom.outcome }}
-            ROM packaging & cloud upload|🗜️ Package and upload Google Drive|${{ steps.upload_rom.outcome }}
+            ROM packaging & cloud upload|Upload ROM to PixelDrain|${{ steps.upload_rom.outcome }}
             Release notification|✅ Report successful Port build|${{ steps.release.outcome }}
         run: |
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/deadzone_build_display.py" ]]; then
