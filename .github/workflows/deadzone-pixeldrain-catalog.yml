@@ -67,6 +67,13 @@ jobs:
           assert pattern.fullmatch("DeadZone_GamingPlus_V1.1_NEZHA_A17_CN_20261201.zip").group(2) == "NEZHA"
           assert pattern.fullmatch("DeadZone_Port_V1.0_ZORN.zip")
           assert not pattern.fullmatch("private_ZORN.zip")
+          legacy = re.compile(
+              r"DeadZone_(GamingPlus|Stable|Port)_V\d+(?:\.\d+)*_"
+              r"([a-z0-9][a-z0-9-]{0,63})_"
+              r"((?:OS|V)\d+(?:\.\d+){2,}\.?[A-Z]{7})"
+              r"_(?:ChinaStable|GlobalStable|EEAStable|IndiaStable)-A\d{1,2}\.zip", re.I)
+          simple = re.compile(r"DeadZone_(GamingPlus|Stable|Port)_([a-z0-9][a-z0-9-]{0,63})\.zip", re.I)
+          assert legacy.fullmatch("DeadZone_Stable_V2.08_ZIRCON_OS4.0.3.0.XOKCNXM_ChinaStable-A17.zip").group(2) == "ZIRCON"
           projects = {"gamingplus": "GamingPlus", "stable": "Stable", "port": "Port"}
           data = json.loads(Path(sys.argv[1]).read_text())
           if not isinstance(data, dict) or data.get("success") is False or not isinstance(data.get("files"), list):
@@ -77,7 +84,7 @@ jobs:
               if not isinstance(item, dict) or item.get("availability") != "":
                   continue
               name = item.get("name")
-              match = pattern.fullmatch(name) if isinstance(name, str) else None
+              match = (pattern.fullmatch(name) or legacy.fullmatch(name) or simple.fullmatch(name)) if isinstance(name, str) else None
               if not match:
                   if isinstance(name, str) and name.lower().startswith(("deadzone_gamingplus_", "deadzone_stable_", "deadzone_port_")):
                       skipped += 1
@@ -95,7 +102,7 @@ jobs:
               artifacts.append({
                   "project": projects[match.group(1).lower()],
                   "codename": match.group(2).lower(),
-                  "os": "unknown",
+                  "os": match.group(3) if match.re is legacy else "unknown",
                   "name": name,
                   "size": size,
                   "modifiedAt": timestamp,
