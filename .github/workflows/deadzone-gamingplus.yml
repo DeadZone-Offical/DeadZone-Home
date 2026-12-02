@@ -89,18 +89,6 @@ jobs:
             printf 'DEADZONE_EVENT_SECRET=%s\n' "${BUILD_PROGRESS_SECRET:?Missing build event secret}" >> "$GITHUB_ENV"
           fi
 
-      - name: Check PixelDrain configuration
-        working-directory: ${{ github.workspace }}
-        env:
-          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
-        run: |
-          if [[ -z "$PIXELDRAIN_API_KEY" ]]; then
-            mkdir -p toolbuild
-            echo '[ERROR] Missing PIXELDRAIN_API_KEY Actions secret' > toolbuild/build_action.log
-            echo '::error::Missing PIXELDRAIN_API_KEY Actions secret'
-            exit 1
-          fi
-
       - name: Report start to bot
         working-directory: ${{ github.workspace }}
         if: ${{ inputs.request_id != '' }}
@@ -222,7 +210,54 @@ jobs:
           [[ "$filename" == "$(basename -- "$filename")" && "$filename" == *.zip ]]
           test -s "out/$filename"
 
-      - name: Upload ROM to PixelDrain
+      - name: Upload ROM to Google Drive
+        id: drive_upload
+        continue-on-error: true
+        timeout-minutes: 65
+        env:
+          DEADZONE_RCLONE_CONFIG_BASE64: ${{ secrets.DEADZONE_RCLONE_CONFIG_BASE64 }}
+        run: |
+          set -Eeuo pipefail
+          [[ -n "$DEADZONE_RCLONE_CONFIG_BASE64" ]] || { echo "::warning::Drive configuration missing"; exit 1; }
+          umask 077
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          printf '%s' "$DEADZONE_RCLONE_CONFIG_BASE64" | base64 --decode > "$tmp/rclone.conf"
+          command -v rclone >/dev/null || { sudo apt-get -qq update && sudo apt-get -qq install -y rclone; }
+          rc=(rclone --config "$tmp/rclone.conf" --contimeout 30s --timeout 5m)
+          "${rc[@]}" lsjson --dirs-only DeadZoneDrive: | jq -e 'any(.[]; .Name == "DeadZone" and .ID == "10JPnmpweh7qDNMYRbijnG-uENb3EhQ4r")' >/dev/null
+          filename="$(tr -d '\r\n' < bin/ddevice/output_zip.txt)"
+          codename="$(tr -d '\r\n' < bin/ddevice/device_f.txt | tr '[:upper:]' '[:lower:]')"
+          version="$(tr -d '\r\n' < bin/ddevice/base_rom_code.txt)"
+          [[ "$filename" == "$(basename -- "$filename")" && "$filename" == *.zip && -s "out/$filename" ]]
+          [[ "$codename" =~ ^[a-z0-9_-]+$ ]]
+          if [[ "$version" =~ ^(OS[0-9]+)\. ]]; then os_folder="${BASH_REMATCH[1]}"; else exit 1; fi
+          target="DeadZoneDrive:DeadZone/GamingPlus/$codename/$os_folder/$filename"
+          size="$(stat -c %s "out/$filename")"
+          md5="$(md5sum "out/$filename" | awk '{print $1}')"
+          sha="$(sha256sum "out/$filename" | awk '{print $1}')"
+          if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
+            python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" uploading --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message "Uploading GamingPlus ROM to Google Drive" || true
+          fi
+          echo "[Drive] Uploading $filename"
+          timeout 3000 "${rc[@]}" copyto --checksum --drive-chunk-size 128M --retries 3 --low-level-retries 5 --stats 30s "out/$filename" "$target" || echo "::warning::Drive transfer returned an error; checking remote"
+          verified=0
+          for attempt in 1 2 3; do
+            if timeout 90 "${rc[@]}" lsjson --stat --hash "$target" > "$tmp/info.json" &&
+              jq -e --arg name "$filename" --arg md5 "$md5" --argjson size "$size" '.Name == $name and .Size == $size and (.Hashes.MD5 // .Hashes.md5) == $md5' "$tmp/info.json" >/dev/null; then
+              verified=1; break
+            fi
+            sleep 15
+          done
+          [[ "$verified" == 1 ]] || { echo "::warning::Drive verification failed; falling back to PixelDrain"; exit 1; }
+          url="$(timeout 90 "${rc[@]}" link "$target")"
+          [[ "$url" =~ ^https://drive\.google\.com/(file/d/|open\?|uc\?) ]]
+          printf 'DEADZONE_GOOGLE_DRIVE_URL=%s\nDEADZONE_RESULT_URL=%s\nDEADZONE_RESULT_NAME=%s\nDEADZONE_FILE_SIZE=%s\nDEADZONE_INTEGRITY_SHA256=%s\nDEADZONE_UPLOAD_VERIFIED=1\nDEADZONE_RELEASE_CODENAME=%s\nDEADZONE_RELEASE_OS=%s\nDEADZONE_RELEASE_ROM_VERSION=%s\n' \
+            "$url" "$url" "$filename" "$size" "$sha" "$codename" "$os_folder" "$version" >> "$GITHUB_ENV"
+          echo "[Drive] Verified upload: $url"
+
+      - name: Upload ROM to PixelDrain (fallback)
+        if: steps.drive_upload.outcome == 'failure' && success()
         timeout-minutes: 70
         env:
           PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
@@ -294,10 +329,15 @@ jobs:
           result_url="https://pixeldrain.com/u/$file_id"
           printf 'DEADZONE_PIXELDRAIN_URL=%s\nDEADZONE_RESULT_URL=%s\nDEADZONE_RESULT_NAME=%s\nDEADZONE_FILE_SIZE=%s\nDEADZONE_INTEGRITY_SHA256=%s\n' \
             "$result_url" "$result_url" "$filename" "$local_size" "$local_sha256" >> "$GITHUB_ENV"
+          printf 'DEADZONE_UPLOAD_VERIFIED=1\nDEADZONE_RELEASE_CODENAME=%s\nDEADZONE_RELEASE_OS=%s\nDEADZONE_RELEASE_ROM_VERSION=%s\n' "$codename" "$os_folder" "$version" >> "$GITHUB_ENV"
           echo "[PixelDrain] Verified filename, size and SHA-256"
           echo "[PixelDrain] Download: $result_url"
           printf '### GamingPlus ROM uploaded\n\n- Device: %s\n- OS: %s\n- Version: %s\n- File: %s\n- Size: %s bytes\n- SHA-256: `%s`\n- [Download ROM](%s)\n' \
             "$codename" "$os_folder" "$version" "$filename" "$local_size" "$local_sha256" "$result_url" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Require verified upload
+        run: |
+          [[ "${DEADZONE_UPLOAD_VERIFIED:-}" == 1 && -n "${DEADZONE_RESULT_URL:-}" ]] || { echo '::error::Neither upload destination was verified'; exit 1; }
 
       - name: Report result to bot
         working-directory: ${{ github.workspace }}
