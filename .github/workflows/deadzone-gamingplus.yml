@@ -140,6 +140,7 @@ jobs:
             bash -n "$script" || fail "Shell syntax check failed: $script"
           done
           python3 -m py_compile notify.py || fail "Notification Python compilation failed"
+          python3 bin/packaging/test_recovery_identity.py || fail "Recovery identity regression tests failed"
           echo "Loaded $count device/OS profiles using bundled GamingPlus Fastboot tools"
 
       - name: Set timezone
@@ -187,7 +188,8 @@ jobs:
           codename="$(tr -d '\r\n' < bin/ddevice/device_f.txt | tr '[:upper:]' '[:lower:]')"
           version="$(tr -d '\r\n' < bin/ddevice/base_rom_code.txt)"
           if ! python3 bin/packaging/load_flash_manifest.py "$PWD" "$codename" "$version" \
-              | jq -e '.strict_stock == true' >/dev/null; then
+              2> >(tee -a build_action.log >&2) | jq -e '.strict_stock == true' >/dev/null; then
+            printf '[BLOCKER] Fastboot manifest incompatible with GamingPlus for %s / %s\n' "$codename" "$version" | tee -a build_action.log
             echo "::error::Fastboot manifest incompatible with GamingPlus for $codename / $version."
             exit 2
           fi
