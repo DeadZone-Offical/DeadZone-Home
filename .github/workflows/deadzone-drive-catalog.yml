@@ -52,7 +52,7 @@ jobs:
           repository: DeadZone-Offical/DeadZone-Offical
           ref: main
           path: catalog-repo
-          fetch-depth: 1
+          fetch-depth: 0
           token: ${{ secrets.DEADZONE_PUBLIC_CATALOG_TOKEN || secrets.GH_TOKEN }}
           persist-credentials: true
 
@@ -102,47 +102,124 @@ jobs:
           python3 - "$tmp/inventory.json" "catalog-repo/catalog/drive-catalog.json" "$config" <<'PY'
           #!/usr/bin/env python3
           """Build the public /dz ROM catalog from a private, read-only rclone listing.
-          
+
           Credentials never leave the GitHub runner. Publish only metadata and public
           Drive links for complete ROM ZIPs under DeadZone/<project>/<device>/<OS>/.
           """
           from __future__ import annotations
-          
+
+          import configparser
           import datetime as dt
           import json
-          import os
           import re
-          import subprocess
           import sys
           import time
           from pathlib import Path
-          from urllib.parse import urlsplit
-          
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import urlencode, urlsplit
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+
           FOLDER_ID = "10JPnmpweh7qDNMYRbijnG-uENb3EhQ4r"
-          REMOTE = "DeadZoneDrive:DeadZone"
           PROJECTS = {"stable": "Stable", "lite": "Lite", "port": "Port", "ninja": "Ninja", "gamingplus": "GamingPlus"}
           DEVICE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
           OS_FOLDER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
           MAX_ARTIFACTS = 2000
-          MAX_NEW_LINK_REQUESTS = 8
-          LINK_PAUSE_SECONDS = 5
-          
-          
-          def safe_link(url: str) -> bool:
+          DRIVE_API = "https://www.googleapis.com/drive/v3/"
+          RATE_LIMIT_REASONS = {"rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded"}
+          READ_INTERVAL_SECONDS = 0.25
+
+
+          class DriveUnavailable(Exception):
+              pass
+
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+
+          def drive_reader(config_path: Path):
+              config = configparser.ConfigParser(interpolation=None)
+              config.read(config_path, encoding="utf-8")
+              # rclone has just used the remote for the inventory and saves a refreshed
+              # OAuth token back into this temporary config when necessary.
+              token = json.loads(config.get("DeadZoneDrive", "token", fallback="{}")).get("access_token")
+              if not isinstance(token, str) or not token or any(ch.isspace() for ch in token):
+                  raise ValueError("DeadZoneDrive OAuth access token unavailable after inventory")
+              opener = build_opener(NoRedirect())
+
+              def read(path, fields, **params):
+                  query = urlencode({"supportsAllDrives": "true", "fields": fields, **params})
+                  request = Request(DRIVE_API + path + "?" + query, headers={"Authorization": "Bearer " + token})
+                  for delay in (0, 2, 4):
+                      time.sleep(delay or READ_INTERVAL_SECONDS)
+                      try:
+                          with opener.open(request, timeout=12) as response:
+                              return json.load(response)
+                      except HTTPError as error:
+                          with error:
+                              try:
+                                  reasons = {entry.get("reason") for entry in
+                                             json.loads(error.read(32768)).get("error", {}).get("errors", [])}
+                              except (ValueError, TypeError, AttributeError):
+                                  reasons = set()
+                          if error.code == 429 or reasons & RATE_LIMIT_REASONS or 500 <= error.code < 600:
+                              continue
+                          if error.code == 404:
+                              return None
+                          if error.code in (401, 403):
+                              raise DriveUnavailable("Drive metadata or permission access denied") from None
+                          raise DriveUnavailable(f"Drive metadata HTTP {error.code}") from None
+                      except (URLError, TimeoutError):
+                          continue
+                      except (ValueError, TypeError):
+                          raise DriveUnavailable("Invalid Drive metadata response") from None
+                  raise DriveUnavailable("Drive API throttled or temporarily unavailable")
+
+              return read
+
+
+          def file_link(url: str, file_id: str) -> bool:
+              if not isinstance(url, str):
+                  return False
               try:
                   parsed = urlsplit(url)
                   return (
-                      parsed.scheme == "https"
-                      and parsed.hostname == "drive.google.com"
-                      and not parsed.username
-                      and not parsed.password
-                      and parsed.port is None
-                      and parsed.path.startswith(("/file/d/", "/open", "/uc"))
+                      parsed.scheme == "https" and parsed.netloc == "drive.google.com"
+                      and parsed.path == f"/file/d/{file_id}/view"
                   )
               except ValueError:
                   return False
-          
-          
+
+
+          def public_link(read, file_id: str) -> str | None:
+              path = f"files/{file_id}"
+              params = {"pageSize": 100}
+              while True:
+                  page = read(path + "/permissions", "nextPageToken,permissions(type,role,deleted,view)", **params)
+                  if page is None:
+                      return None
+                  if any(
+                      permission.get("type") == "anyone" and permission.get("role") in {"reader", "commenter", "writer"}
+                      and not permission.get("deleted") and not permission.get("view")
+                      for permission in page.get("permissions", [])
+                  ):
+                      break
+                  if not page.get("nextPageToken"):
+                      return None
+                  params["pageToken"] = page["nextPageToken"]
+
+              info = read(path, "id,webViewLink,resourceKey,copyRequiresWriterPermission")
+              if not info or info.get("id") != file_id or info.get("copyRequiresWriterPermission"):
+                  return None
+              if file_link(info.get("webViewLink"), file_id):
+                  return info["webViewLink"]
+              link = f"https://drive.google.com/file/d/{file_id}/view"
+              if info.get("resourceKey"):
+                  link += "?" + urlencode({"resourcekey": info["resourceKey"]})
+              return link
+
+
           def published_at(value: str) -> str:
               if not value:
                   return ""
@@ -150,8 +227,8 @@ jobs:
                   return dt.datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
               except (TypeError, ValueError):
                   return ""
-          
-          
+
+
           def read_old(path: Path) -> dict:
               try:
                   old = json.loads(path.read_text("utf-8"))
@@ -160,8 +237,8 @@ jobs:
               except (OSError, ValueError, AttributeError):
                   pass
               return {}
-          
-          
+
+
           def produce(input_path: Path, output_path: Path, config_path: Path) -> int:
               raw = json.loads(input_path.read_text("utf-8"))
               if not isinstance(raw, list):
@@ -187,7 +264,7 @@ jobs:
                   project = PROJECTS.get(project.lower())
                   if not project or not DEVICE.fullmatch(codename) or not OS_FOLDER.fullmatch(os_folder):
                       continue
-                  if not filename.lower().endswith(".zip") or not filename or any(ord(ch) < 32 for ch in filename):
+                  if not filename.lower().endswith(".zip") or len(filename) > 256 or re.search(r"[\x00-\x1f<>]", filename):
                       continue
                   size = record.get("Size")
                   identity = record.get("ID")
@@ -209,58 +286,35 @@ jobs:
               if len(candidates) > MAX_ARTIFACTS:
                   raise ValueError("Drive contains more ROMs than the configured safe catalog limit")
               print(f"Drive inventory: {len(candidates)} supported ROM ZIPs", flush=True)
-              # New builds first; cached links cost no Google requests.
               candidates.sort(key=lambda a: (a["modifiedAt"], a["name"]), reverse=True)
+              read = drive_reader(config_path) if candidates else None
               artifacts = []
-              requests = 0
-              pause_reason = ""
+              private = 0
+              pending = 0
+              issue = ""
               for candidate in candidates:
-                  cache_key = (candidate["id"], candidate["path"])
-                  link = old_links.get(cache_key)
-                  if not isinstance(link, str) or not safe_link(link):
-                      if pause_reason or requests >= MAX_NEW_LINK_REQUESTS:
-                          continue
-                      if requests:
-                          time.sleep(LINK_PAUSE_SECONDS)
-                      requests += 1
-                      destination = f"{REMOTE}/{candidate['path']}"
-                      link = ""
+                  if not issue:
                       try:
-                          result = subprocess.run(
-                              ["rclone", "--config", str(config_path),
-                               "--contimeout", "15s", "--timeout", "40s",
-                               "--tpslimit", "1", "--tpslimit-burst", "1",
-                               "--retries", "1", "--low-level-retries", "2",
-                               "link", destination],
-                              check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              text=True, timeout=90,
-                          )
-                          link = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
-                      except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-                          error = exc.stderr or ""
-                          if isinstance(error, bytes):
-                              error = error.decode("utf-8", errors="replace")
-                          categories = (
-                              ("API rate limit", r"429|rateLimitExceeded|too many requests|userRateLimitExceeded"),
-                              ("authentication or sharing permission", r"403|401|invalid_grant|insufficient|permission|forbidden|read.only"),
-                              ("invalid rclone option", r"unknown flag|unknown command|invalid argument"),
-                              ("network or backend", r"timeout|connection|50[0234]"),
-                          )
-                          reason = next((label for label, pattern in categories if re.search(pattern, error, re.I)), type(exc).__name__)
-                          print(f"::warning::Drive link unavailable for {candidate['codename']}: {reason}", flush=True)
-                          if reason in {"API rate limit", "authentication or sharing permission", "invalid rclone option"}:
-                              pause_reason = reason
-                              print(f"::warning::Stopping new link requests for this sync: {reason}", flush=True)
-                      if not safe_link(link):
+                          link = public_link(read, candidate["id"])
+                      except DriveUnavailable as exc:
+                          issue = str(exc)
+                          print(f"::warning::{issue}; preserving previously verified links for unchecked files", flush=True)
+                      else:
+                          if link:
+                              artifacts.append({**candidate, "url": link})
+                          else:
+                              private += 1
                           continue
-                      print(f"Verified new Drive link: {candidate['project']}/{candidate['codename']}/{candidate['os']}", flush=True)
-                  artifacts.append({**candidate, "url": link})
-              pending = len(candidates) - len(artifacts)
-              print(f"Drive index: {len(artifacts)} verified | {pending} pending | {requests} new link requests", flush=True)
-              if candidates and not artifacts:
+
+                  cached = old_links.get((candidate["id"], candidate["path"]))
+                  if file_link(cached, candidate["id"]):
+                      artifacts.append({**candidate, "url": cached})
+                  else:
+                      pending += 1
+
+              print(f"Drive index: {len(artifacts)} public | {private} without public download | {pending} pending", flush=True)
+              if pending and not artifacts:
                   raise ValueError("No verified links available; preserving previous catalog")
-              if pending:
-                  print("::warning::Publishing verified subset only; next scheduled sync will continue pending links", flush=True)
               artifacts.sort(key=lambda a: (a["modifiedAt"], a["name"]), reverse=True)
               now = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
               timestamp = old.get("generatedAt") if old.get("artifacts") == artifacts else now
@@ -275,16 +329,16 @@ jobs:
               output_path.write_text(json.dumps(output, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
               print(f"Drive ROM catalog ready: {len(artifacts)} releases (content changed: {old.get('artifacts') != artifacts})")
               return 0
-          
-          
+
+
           if __name__ == "__main__":
               if len(sys.argv) != 4:
                   print("Usage: drive_catalog.py <rclone-inventory.json> <catalog.json> <rclone.conf>", file=sys.stderr)
                   sys.exit(2)
               try:
                   sys.exit(produce(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])))
-              except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-                  reason = str(exc) if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError) else type(exc).__name__
+              except (OSError, ValueError, TypeError, AttributeError, configparser.Error) as exc:
+                  reason = str(exc) if type(exc) is ValueError else type(exc).__name__
                   print(f"::error::Failed to build Drive catalog: {reason}", file=sys.stderr)
                   sys.exit(1)
           PY
