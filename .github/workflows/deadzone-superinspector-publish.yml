@@ -73,22 +73,51 @@ jobs:
         env:
           READ_TOKEN: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
           REQUEST_ID: ${{ inputs.request_id }}
+          REGISTRY_PRIMARY: ${{ secrets.DEADZONE_DEVICES_TOKEN }}
+          REGISTRY_LEGACY: ${{ secrets.DEADZONE_STABLE_REPO_TOKEN }}
+          REGISTRY_READ: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
         run: |
           set -euo pipefail
           [[ -n "$READ_TOKEN" ]] || { echo "::error::Set DEADZONE_PRIVATE_READ_TOKEN in DeadZone-Home (Contents: read on SuperInspector and Stable)."; exit 2; }
           [[ -z "$REQUEST_ID" || "$REQUEST_ID" =~ ^auto_home_(direct_)?[a-f0-9]{32}$ ]] || { echo "::error::Invalid automatic request ID."; exit 2; }
-          if [[ "$DRY_RUN" == "false" && -z "$DEVICES_TOKEN" ]]; then
-            echo "::error::Set DEADZONE_DEVICES_TOKEN in DeadZone-Home (Contents: write on DeadZone-Devices)."
+          # Select an actually usable credential, rather than the first nonempty secret.
+          # Do not print tokens or response bodies.
+          selected=""
+          for label in primary legacy preview; do
+            case "$label" in
+              primary) candidate="$REGISTRY_PRIMARY" ;;
+              legacy) candidate="$REGISTRY_LEGACY" ;;
+              preview)
+                [[ "$DRY_RUN" == "true" ]] || continue
+                candidate="$REGISTRY_READ"
+                ;;
+            esac
+            [[ -n "$candidate" ]] || continue
+            status="$(curl --silent --show-error --max-time 20 --retry 2 --output /dev/null --write-out '%{http_code}' \
+              -H "Authorization: Bearer $candidate" -H 'Accept: application/vnd.github+json' \
+              'https://api.github.com/repos/DeadZone-Offical/DeadZone-Devices/git/trees/main')" || status=000
+            if [[ "$status" == 200 ]]; then
+              # Check the receive-pack service as well; a read-only token
+              # can fetch a private tree but must not be used for publication.
+              if [[ "$DRY_RUN" == "false" ]]; then
+                status="$(curl --silent --show-error --max-time 20 --retry 2 --output /dev/null --write-out '%{http_code}' \
+                  --user "x-access-token:$candidate" \
+                  'https://github.com/DeadZone-Offical/DeadZone-Devices.git/info/refs?service=git-receive-pack')" || status=000
+              fi
+              if [[ "$status" == 200 ]]; then
+                selected="$candidate"
+                echo "[AUTH] - Verified registry credential: $label"
+                break
+              fi
+            fi
+            echo "::warning::Registry credential $label rejected (HTTP $status)."
+          done
+          if [[ -z "$selected" ]]; then
+            echo "::error::No usable DeadZone-Devices credential. Configure DEADZONE_DEVICES_TOKEN with repository Contents read/write; check expiration and organization authorization."
             exit 2
           fi
-          registry_token="${DEVICES_TOKEN:-$READ_TOKEN}"
-          status="$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' \
-            -H "Authorization: Bearer $registry_token" -H 'Accept: application/vnd.github+json' \
-            'https://api.github.com/repos/DeadZone-Offical/DeadZone-Devices/git/trees/main')" || status=000
-          if [[ "$status" != 200 ]]; then
-            echo "::error::DeadZone-Devices credential rejected (HTTP $status). Set DEADZONE_DEVICES_TOKEN in DeadZone-Home with access to DeadZone-Devices and Contents: read/write."
-            exit 2
-          fi
+          echo "::add-mask::$selected"
+          printf 'DZ_REGISTRY_TOKEN=%s\n' "$selected" >> "$GITHUB_ENV"
 
       - name: Checkout private SuperInspector tools (read-only)
         uses: actions/checkout@v4
@@ -127,7 +156,17 @@ jobs:
           ref: main
           path: registry
           fetch-depth: 1
-          token: ${{ secrets.DEADZONE_DEVICES_TOKEN || secrets.DEADZONE_STABLE_REPO_TOKEN || secrets.DEADZONE_PRIVATE_READ_TOKEN }}
+          token: ${{ env.DZ_REGISTRY_TOKEN }}
+
+      - name: Verify registry push authentication before downloading stock ROM
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          GIT_TERMINAL_PROMPT=0 git -C registry push --dry-run origin HEAD:refs/heads/main || {
+            echo "::error::DeadZone-Devices push authentication failed. Check token Contents write access and branch rules."
+            exit 2
+          }
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -250,11 +289,14 @@ jobs:
             --check-all --root stable/bin/DeadZone-Devices
           code=$(jq -er .codename stable-contract/device-contract.json)
           stock_build=$(jq -er .stock_build_id stable-contract/device-contract.json)
-          python stable/bin/packaging/load_flash_manifest.py stable "$code" "$stock_build" \
-            | jq -e '.strict_stock == true' >/dev/null
+          expected_windows="$(jq -cS '.windows_partition_targets // {}' stock-manifest.json)"
+          python stable/bin/packaging/load_flash_manifest.py stable "$code" "$stock_build" > stable-layout.json
           DEADZONE_DEVICE_REGISTRY="$GITHUB_WORKSPACE/stable/bin/DeadZone-Devices" \
-            python gamingplus/bin/packaging/load_flash_manifest.py gamingplus "$code" "$stock_build" \
-            | jq -e '.strict_stock == true' >/dev/null
+            python gamingplus/bin/packaging/load_flash_manifest.py gamingplus "$code" "$stock_build" > gamingplus-layout.json
+          for layout_file in stable-layout.json gamingplus-layout.json; do
+            jq -e --argjson expected "$expected_windows" \
+              '.strict_stock == true and ((.windows_official_targets // {}) == $expected)' "$layout_file" >/dev/null
+          done
           echo "[VALIDATE] - Device profile verified by Stable and the shared GamingPlus/Port loader"
 
       - name: Stage verified four-file contract into Devices only
@@ -303,7 +345,7 @@ jobs:
             --codename "${{ steps.scope.outputs.codename }}" \
             --os-version "${{ steps.scope.outputs.os_version }}" \
             --author-email "$COMMIT_AUTHOR_EMAIL" \
-            --max-attempts 5 | tee "$publication_log"
+            --max-attempts 10 | tee "$publication_log"
           if ! grep -q '^Published DeadZone-Devices ' "$publication_log"; then
             exit 0
           fi
