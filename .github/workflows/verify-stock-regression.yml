@@ -2,7 +2,7 @@
 # An edit to this file runs the full production publisher for the known failing
 # official archive. All normal safety checks and registry permissions still apply.
 name: Verify official Fastboot regression
-run-name: Verify and publish guitar OS3 regression
+run-name: Verify guitar OS3 stock regression
 
 on:
   push:
@@ -10,6 +10,11 @@ on:
     paths:
       - ".github/workflows/verify-stock-regression.yml"
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish verified guitar profile to Devices/main
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,5 +26,5 @@ jobs:
       rom_url: "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS3.0.301.0.WDNCNXM/guitar_images_OS3.0.301.0.WDNCNXM_20260402.0000.00_16.0_cn_06ff4eedce.tgz"
       os_version: OS3
       build_id: OS3.0.301.0.WDNCNXM
-      dry_run: false
+      dry_run: ${{ github.event_name != 'workflow_dispatch' || !inputs.publish }}
     secrets: inherit
