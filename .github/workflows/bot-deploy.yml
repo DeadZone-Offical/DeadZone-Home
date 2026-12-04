@@ -3,6 +3,7 @@ name: DeadZone-Bot Deploy
 run-name: 🚀 DeadZone-Bot · ${{ github.event.inputs.mode || 'auto' }} · ${{ github.actor }}
 
 # Public CI/CD entry point for the DeadZone-Bot Cloudflare Worker.
+# Release: deploy verified group VIP trial and /user build menu (Bot e89216a).
 # Release: restore /dz codename results in private and the configured discussion group for approved members.
 # Deploy the independent AutoGamingPlus queue, verified Drive/PixelDrain fallback
 # publication, and dual-provider /dz catalog. The worker owns continuous scheduling.
