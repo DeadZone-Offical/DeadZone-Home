@@ -187,6 +187,12 @@ jobs:
           set -euo pipefail
           codename="$(tr -d '\r\n' < bin/ddevice/device_f.txt | tr '[:upper:]' '[:lower:]')"
           version="$(tr -d '\r\n' < bin/ddevice/base_rom_code.txt)"
+          # Create and validate Recovery evidence before the strict manifest check.
+          romtype="$(tr -d '\r\n' < bin/ddevice/romtype.txt)"
+          archive="$(cat build/.deadzone/source_archive.txt)"
+          sudo env "DEADZONE_DEVICE_REGISTRY=$DEADZONE_DEVICE_REGISTRY" "DEADZONE_DEVICE_REGISTRY_SHA=$DEADZONE_DEVICE_REGISTRY_SHA" \
+            python3 bin/packaging/prepare_super_plan.py --root "$PWD" --codename "$codename" --version "$version" \
+            --archive "$archive" --type "$romtype" 2>&1 | tee -a build_action.log
           if ! python3 bin/packaging/load_flash_manifest.py "$PWD" "$codename" "$version" \
               2> >(tee -a build_action.log >&2) | jq -e '.strict_stock == true' >/dev/null; then
             printf '[BLOCKER] Fastboot manifest incompatible with GamingPlus for %s / %s\n' "$codename" "$version" | tee -a build_action.log
