@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       device_id:
-        description: Hardware Device ID (public workflow; do not enter confidential identifiers)
+        description: Activation ID copied from Toolbox (never enter the raw hardware serial)
         required: true
         type: string
       action:
