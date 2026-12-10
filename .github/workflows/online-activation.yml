@@ -2,8 +2,8 @@ name: DeadZone Online Activation
 on:
   workflow_dispatch:
     inputs:
-      device_id:
-        description: Activation ID copied from Toolbox (never enter the raw hardware serial)
+      serial_number:
+        description: Device Serial Number (Settings > About phone, or shown in DeadZone)
         required: true
         type: string
       action:
@@ -11,10 +11,11 @@ on:
         type: choice
         options:
           - approve
+          - extend
           - revoke
         default: approve
       days:
-        description: License duration in days (approval only)
+        description: Subscription duration in days (approve/extend only)
         type: number
         default: 30
 
@@ -46,18 +47,21 @@ jobs:
           LICENSE_KEY: ${{ secrets.DZ_ONLINE_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          DEVICE_ID="$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["inputs"]["device_id"])')"
+          # The administrator enters the real hardware serial. It is masked in
+          # logs and only its SHA-256 digest is stored in the private registry.
+          SERIAL="$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["inputs"]["serial_number"])')"
           ACTION="$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["inputs"]["action"])')"
           DAYS="$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["inputs"]["days"])')"
-          if [[ ! "$DEVICE_ID" =~ ^[A-Za-z0-9_-]{1,128}$ ]]; then
-            echo "::error::Invalid hardware device ID"
+          SERIAL="${SERIAL//[[:space:]]/}"
+          if [[ ! "$SERIAL" =~ ^[A-Za-z0-9._-]{4,64}$ ]]; then
+            echo "::error::Invalid serial number format (4-64 characters: letters, digits, . _ -)"
             exit 1
           fi
-          echo "::add-mask::$DEVICE_ID"
-          export DEVICE_ID
+          echo "::add-mask::$SERIAL"
+          export DEVICE_ID="$SERIAL"
           keyfile=""
           trap 'if [[ -n "$keyfile" ]]; then rm -f -- "$keyfile" "$keyfile.pub"; fi' EXIT
-          if [[ "$ACTION" == "approve" ]]; then
+          if [[ "$ACTION" == "approve" || "$ACTION" == "extend" ]]; then
             if [[ ! "$DAYS" =~ ^[0-9]{1,4}$ ]] || (( 10#$DAYS < 1 || 10#$DAYS > 3650 )); then
               echo "::error::Duration must be 1-3650 days"
               exit 1
@@ -83,13 +87,17 @@ jobs:
             git reset --hard origin/main --quiet
             if [[ "$ACTION" == "approve" ]]; then
               python3 online.py approve --device "$DEVICE_ID" --days "$DAYS" --private "$keyfile"
+            elif [[ "$ACTION" == "extend" ]]; then
+              python3 online.py approve --device "$DEVICE_ID" --days "$DAYS" --extend --private "$keyfile"
+            else
+              python3 online.py revoke --device "$DEVICE_ID"
+            fi
+            if [[ "$ACTION" != "revoke" ]]; then
               python3 - "$keyfile.pub" <<'PY'
           import os, sys, online
           if not online.lookup(online.read_registry("approvals.json"), os.environ["DEVICE_ID"], sys.argv[1]):
               raise SystemExit("Generated license did not verify")
           PY
-            else
-              python3 online.py revoke --device "$DEVICE_ID"
             fi
             git add -- approvals.json
             if git diff --cached --quiet; then
