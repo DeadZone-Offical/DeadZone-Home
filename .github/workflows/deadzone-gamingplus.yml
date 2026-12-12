@@ -87,6 +87,10 @@ jobs:
           remove-haskell: 'true'
 
       - name: Clean unused runner packages
+        # The job defaults to working-directory "toolbuild", which does not
+        # exist until GamingPlus is checked out later. This step runs first, so
+        # it must be pinned to the workspace explicitly.
+        working-directory: ${{ github.workspace }}
         run: |
           set -euo pipefail
           # Same reclaim as the other DeadZone workflows: the preinstalled
