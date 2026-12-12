@@ -53,10 +53,56 @@ jobs:
         uses: easimon/maximize-build-space@master
         with:
           swap-size-mb: 1024
-          root-reserve-mb: 8192
+          # The runner's own diagnostic log at
+          #   /home/runner/actions-runner/cached/<ver>/_diag/Worker_*.utc.log
+          # is written continuously by the GitHub Actions agent for the whole
+          # job, and it lives on the root filesystem - not on the LVM build
+          # volume. Runs 48999903508 and 49000662911 died with
+          #   System.IO.IOException: No space left on device :
+          #     '/home/runner/actions-runner/cached/.../Worker_<ts>-utc.log'
+          # roughly 15 minutes into Build ROM: the build itself was fine, but
+          # the agent could not flush its log and tore the job down, leaving
+          # every later step (Pack Super, Create ROM ZIP, Upload) pending.
+          #
+          # The root cause is that this runner image reports /mnt on the same
+          # filesystem as /, so the action sizes the temp PV from the same free
+          # blocks it already handed to the root PV. With root-reserve-mb: 8192
+          # it asked for ~79 GB + ~87 GB out of 87 GB free, the two loop images
+          # were allocated densely, and / ended up at
+          #   /dev/root 145G 145G 100M 100% /
+          # before the build had even unpacked the ROM.
+          #
+          # Two changes fix it, and deadzone-stable/lite/ninja already carry
+          # both for the same failure:
+          #   * overprovision-lvm keeps the loop images sparse, so the space
+          #     they claim is only charged to / as the build actually writes to
+          #     them instead of being reserved up front;
+          #   * a 2048 MB root reserve then stays genuinely free for the agent's
+          #     log. 2048 is the value validated on Stable, where a 40+ minute
+          #     job writes far more agent log than a GamingPlus build does.
+          root-reserve-mb: 2048
+          overprovision-lvm: 'true'
           remove-dotnet: 'true'
           remove-android: 'true'
           remove-haskell: 'true'
+
+      - name: Clean unused runner packages
+        run: |
+          set -euo pipefail
+          # Same reclaim as the other DeadZone workflows: the preinstalled
+          # toolchains this build never uses are worth tens of GB of root
+          # filesystem, which is where the agent log and /tmp live. Output is
+          # redirected because apt-get purge prints one line per package.
+          {
+            docker image prune --all --force
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android
+            sudo apt-get purge -y azure-cli "ghc*" "zulu*" "hhvm*" "llvm*" firefox "google*" "dotnet*" powershell "mysql*" "php*"
+            sudo apt-get autoremove --purge -y
+            sudo apt-get clean
+          } > /tmp/runner-clean.log 2>&1 || true
+          printf '::group::Runner cleanup\n'
+          printf '  log: /tmp/runner-clean.log (%s lines)\n' "$(wc -l < /tmp/runner-clean.log)"
+          printf '::endgroup::'
 
       - name: Checkout DeadZone runtime
         uses: actions/checkout@v5
