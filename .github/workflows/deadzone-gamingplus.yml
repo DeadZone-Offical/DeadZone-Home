@@ -228,7 +228,7 @@ jobs:
       - name: Build ROM
         run: |
           if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
-            python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" building --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message "Building GamingPlus ROM" || true
+            python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" building --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message "Applying DeadZone modifications" || true
           fi
           sudo env "PATH=$PWD/bin/Linux/x86_64:$PATH" "DEADZONE_DEVICE_REGISTRY=$DEADZONE_DEVICE_REGISTRY" "DEADZONE_DEVICE_REGISTRY_SHA=$DEADZONE_DEVICE_REGISTRY_SHA" "DEADZONE_REQUEST_ID=$DEADZONE_REQUEST_ID" "JAVA_HOME=$JAVA_HOME" "DEADZONE_MANAGED_NOTIFICATIONS=1" bash build.sh "$INPUT_URL" "$GITHUB_REPOSITORY" gamingplus "$BUILDER_NAME" "$BUILDER_ID" 2>&1 | tee -a build_action.log
 
@@ -396,6 +396,40 @@ jobs:
       - name: Require verified upload
         run: |
           [[ "${DEADZONE_UPLOAD_VERIFIED:-}" == 1 && -n "${DEADZONE_RESULT_URL:-}" ]] || { echo '::error::Neither upload destination was verified'; exit 1; }
+
+      # One concise summary for the run page: what was built, from which ROM,
+      # and where it can be downloaded. The detailed log stays in
+      # build_action.log; this is what a reader needs after the fact.
+      - name: Publish build summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          STOCK_URL: ${{ inputs.input_url }}
+        run: |
+          set -uo pipefail
+          codename=""; version=""; android=""; hyperos=""
+          if [[ -d toolbuild ]]; then
+            cd toolbuild
+            [[ -f bin/ddevice/device_f.txt ]] && codename="$(tr -d '\r\n' < bin/ddevice/device_f.txt)"
+            [[ -f bin/ddevice/base_rom_code.txt ]] && version="$(tr -d '\r\n' < bin/ddevice/base_rom_code.txt)"
+            [[ -f bin/ddevice/androidver.txt ]] && android="$(tr -d '\r\n' < bin/ddevice/androidver.txt)"
+            [[ -f bin/ddevice/rom_os.txt ]] && hyperos="$(tr -d '\r\n' < bin/ddevice/rom_os.txt)"
+          fi
+          {
+            printf '## DeadZone Gaming Plus\n\n'
+            printf '| Field | Value |\n| --- | --- |\n'
+            printf '| Status | %s |\n' "$JOB_STATUS"
+            printf '| Device | %s |\n' "${codename:-unknown}"
+            printf '| HyperOS | %s |\n' "${hyperos:-unknown}"
+            printf '| Android | %s |\n' "${android:-unknown}"
+            printf '| ROM version | %s |\n' "${version:-unknown}"
+            [[ -n "${STOCK_URL:-}" ]] && printf '| Stock ROM | %s |\n' "$STOCK_URL"
+            [[ -n "${DEADZONE_RESULT_NAME:-}" ]] && printf '| Package | %s |\n' "$DEADZONE_RESULT_NAME"
+            [[ -n "${DEADZONE_FILE_SIZE:-}" ]] && printf '| Size | %s bytes |\n' "$DEADZONE_FILE_SIZE"
+            [[ -n "${DEADZONE_INTEGRITY_SHA256:-}" ]] && printf '| SHA-256 | `%s` |\n' "$DEADZONE_INTEGRITY_SHA256"
+            [[ -n "${DEADZONE_RESULT_URL:-}" ]] && printf '| Download | %s |\n' "$DEADZONE_RESULT_URL"
+            printf '\n'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report result to bot
         working-directory: ${{ github.workspace }}
