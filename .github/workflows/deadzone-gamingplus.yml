@@ -418,6 +418,39 @@ jobs:
         run: |
           [[ "${DEADZONE_UPLOAD_VERIFIED:-}" == 1 && -n "${DEADZONE_RESULT_URL:-}" ]] || { echo '::error::Neither upload destination was verified'; exit 1; }
 
+      # Public release note, posted only after Require verified upload passed.
+      # Format is fixed by the project: a heading and the ZIP filename, where
+      # the filename itself links to the verified download URL.
+      - name: Announce new build
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ env.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHANNEL_ID: ${{ env.TELEGRAM_CHANNEL_ID }}
+        run: |
+          set -Eeuo pipefail
+          [[ -n "${TELEGRAM_BOT_TOKEN:-}" ]] || { echo '::error::TELEGRAM_BOT_TOKEN is not configured'; exit 1; }
+          [[ -n "${TELEGRAM_CHANNEL_ID:-}" ]] || { echo '::error::TELEGRAM_CHANNEL_ID is not configured'; exit 1; }
+          [[ "${DEADZONE_UPLOAD_VERIFIED:-}" == 1 && -n "${DEADZONE_RESULT_URL:-}" ]] || { echo '::error::Refusing to announce an unverified build'; exit 1; }
+          filename="${DEADZONE_RESULT_NAME:?Missing ROM filename}"
+          url="${DEADZONE_RESULT_URL:?Missing ROM URL}"
+          # The bot identity is checked before anything is sent, so a stale
+          # token cannot post under the wrong account.
+          me="$(curl -fsS --max-time 25 "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getMe")"
+          username="$(jq -r '.result.username // empty' <<<"$me")"
+          [[ "$username" == "deadzoneby_bot" ]] || {
+            echo "::error::Unexpected Telegram bot identity: @${username:-unknown} (expected @deadzoneby_bot)"
+            exit 1
+          }
+          text="$(printf '<b>✅ New Build</b>\n\n<a href="%s">%s</a>' "$url" "$filename")"
+          response="$(curl -fsS --max-time 30 -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
+            -d chat_id="$TELEGRAM_CHANNEL_ID" \
+            -d parse_mode=HTML \
+            -d disable_web_page_preview=true \
+            --data-urlencode "text=$text")"
+          jq -e '.ok == true' <<<"$response" >/dev/null || { echo "::error::Telegram rejected the announcement"; exit 1; }
+          message_id="$(jq -r '.result.message_id' <<<"$response")"
+          echo "Announced $filename (message_id $message_id) as @$username"
+          printf 'DEADZONE_ANNOUNCEMENT_MSG_ID=%s\n' "$message_id" >> "$GITHUB_ENV"
+
       # One concise summary for the run page: what was built, from which ROM,
       # and where it can be downloaded. The detailed log stays in
       # build_action.log; this is what a reader needs after the fact.
