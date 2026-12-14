@@ -283,7 +283,28 @@ jobs:
           printf '%s' "$DEADZONE_RCLONE_CONFIG_BASE64" | base64 --decode > "$tmp/rclone.conf"
           command -v rclone >/dev/null || { sudo apt-get -qq update && sudo apt-get -qq install -y rclone; }
           rc=(rclone --config "$tmp/rclone.conf" --contimeout 30s --timeout 5m)
-          "${rc[@]}" lsjson --dirs-only DeadZoneDrive: | jq -e 'any(.[]; .Name == "DeadZone" and .ID == "10JPnmpweh7qDNMYRbijnG-uENb3EhQ4r")' >/dev/null
+          # Google Drive answers transient per-minute quota errors
+          # (403 rateLimitExceeded / userRateLimitExceeded) that clear on their
+          # own. Retry with bounded exponential backoff instead of failing the
+          # step on the first response, which is what happened before.
+          drive_retry() {
+            local attempt=1 max=5 delay=30 out
+            while :; do
+              if out="$("$@" 2>&1)"; then
+                printf '%s\n' "$out"
+                return 0
+              fi
+              printf '%s\n' "$out" >&2
+              if (( attempt >= max )) || ! grep -qiE 'rateLimitExceeded|userRateLimitExceeded|quotaExceeded|backendError|(^|[^0-9])(500|502|503|504)([^0-9]|$)' <<<"$out"; then
+                return 1
+              fi
+              printf '[Drive] transient error (attempt %d/%d); retrying in %ds\n' "$attempt" "$max" "$delay" >&2
+              sleep "$delay"
+              attempt=$((attempt + 1))
+              delay=$((delay * 2))
+            done
+          }
+          drive_retry "${rc[@]}" lsjson --dirs-only DeadZoneDrive: | jq -e 'any(.[]; .Name == "DeadZone" and .ID == "10JPnmpweh7qDNMYRbijnG-uENb3EhQ4r")' >/dev/null
           filename="$(tr -d '\r\n' < bin/ddevice/output_zip.txt)"
           codename="$(tr -d '\r\n' < bin/ddevice/device_f.txt | tr '[:upper:]' '[:lower:]')"
           version="$(tr -d '\r\n' < bin/ddevice/base_rom_code.txt)"
@@ -298,7 +319,7 @@ jobs:
             python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" uploading --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message "Uploading GamingPlus ROM to Google Drive" || true
           fi
           echo "[Drive] Uploading $filename"
-          timeout 3000 "${rc[@]}" copyto --checksum --drive-chunk-size 128M --retries 3 --low-level-retries 5 --stats 30s "out/$filename" "$target" || echo "::warning::Drive transfer returned an error; checking remote"
+          drive_retry timeout 3000 "${rc[@]}" copyto --checksum --drive-chunk-size 128M --retries 3 --low-level-retries 5 --stats 30s "out/$filename" "$target" || echo "::warning::Drive transfer returned an error; checking remote"
           verified=0
           for attempt in 1 2 3; do
             if timeout 90 "${rc[@]}" lsjson --stat --hash "$target" > "$tmp/info.json" &&
