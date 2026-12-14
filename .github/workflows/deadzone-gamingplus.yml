@@ -129,8 +129,8 @@ jobs:
           source "$GITHUB_WORKSPACE/runtime/build.env"
           if [[ -n "${TELEGRAM_BOT_TOKEN:-}" && -n "${TELEGRAM_RELEASE_GROUP_ID:-}" ]]; then
             echo "::add-mask::$TELEGRAM_BOT_TOKEN"
-            printf 'TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_CHANNEL_ID=%s\n' \
-              "$TELEGRAM_BOT_TOKEN" "$TELEGRAM_RELEASE_GROUP_ID" >> "$GITHUB_ENV"
+            printf 'TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_CHANNEL_ID=%s\nTELEGRAM_DISCUSSION_ID=%s\n' \
+              "$TELEGRAM_BOT_TOKEN" "$TELEGRAM_RELEASE_GROUP_ID" "${TELEGRAM_DISCUSSION_ID:-}" >> "$GITHUB_ENV"
           fi
           if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
             [[ "$DEADZONE_REQUEST_ID" =~ ^gamingplus_[a-zA-Z0-9]{8,80}$ ]]
@@ -429,11 +429,11 @@ jobs:
         if: env.DEADZONE_REQUEST_ID == ''
         env:
           TELEGRAM_BOT_TOKEN: ${{ env.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHANNEL_ID: ${{ env.TELEGRAM_CHANNEL_ID }}
+          TELEGRAM_CHANNEL_ID: ${{ env.TELEGRAM_DISCUSSION_ID }}
         run: |
           set -Eeuo pipefail
           [[ -n "${TELEGRAM_BOT_TOKEN:-}" ]] || { echo '::error::TELEGRAM_BOT_TOKEN is not configured'; exit 1; }
-          [[ -n "${TELEGRAM_CHANNEL_ID:-}" ]] || { echo '::error::TELEGRAM_CHANNEL_ID is not configured'; exit 1; }
+          [[ -n "${TELEGRAM_CHANNEL_ID:-}" ]] || { echo '::error::TELEGRAM_DISCUSSION_ID is not configured'; exit 1; }
           [[ "${DEADZONE_UPLOAD_VERIFIED:-}" == 1 && -n "${DEADZONE_RESULT_URL:-}" ]] || { echo '::error::Refusing to announce an unverified build'; exit 1; }
           filename="${DEADZONE_RESULT_NAME:?Missing ROM filename}"
           url="${DEADZONE_RESULT_URL:?Missing ROM URL}"
