@@ -421,7 +421,12 @@ jobs:
       # Public release note, posted only after Require verified upload passed.
       # Format is fixed by the project: a heading and the ZIP filename, where
       # the filename itself links to the verified download URL.
+      #
+      # Bot-dispatched builds (DEADZONE_REQUEST_ID set) are announced by the
+      # bot itself via publishGamingPlusRelease, so this step is limited to
+      # manual dispatches to avoid posting the same release twice.
       - name: Announce new build
+        if: env.DEADZONE_REQUEST_ID == ''
         env:
           TELEGRAM_BOT_TOKEN: ${{ env.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHANNEL_ID: ${{ env.TELEGRAM_CHANNEL_ID }}
