@@ -232,6 +232,18 @@ jobs:
           fi
           sudo env "PATH=$PWD/bin/Linux/x86_64:$PATH" "DEADZONE_DEVICE_REGISTRY=$DEADZONE_DEVICE_REGISTRY" "DEADZONE_DEVICE_REGISTRY_SHA=$DEADZONE_DEVICE_REGISTRY_SHA" "DEADZONE_REQUEST_ID=$DEADZONE_REQUEST_ID" "JAVA_HOME=$JAVA_HOME" "DEADZONE_MANAGED_NOTIFICATIONS=1" bash build.sh "$INPUT_URL" "$GITHUB_REPOSITORY" gamingplus "$BUILDER_NAME" "$BUILDER_ID" 2>&1 | tee -a build_action.log
 
+      # The patch engine writes its diagnostics to /tmp on the runner, which is
+      # discarded when the job ends. Upload them so a failed patch can be
+      # diagnosed from real evidence instead of the truncated log line.
+      - name: Upload patch diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: patch-diagnostics
+          path: /tmp/deadzone-patch-*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Pack Super
         run: |
           set -euo pipefail
