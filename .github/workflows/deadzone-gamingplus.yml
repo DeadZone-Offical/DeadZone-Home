@@ -297,17 +297,25 @@ jobs:
           rc=(rclone --config "$tmp/rclone.conf" --contimeout 30s --timeout 5m)
           # Google Drive answers transient per-minute quota errors
           # (403 rateLimitExceeded / userRateLimitExceeded) that clear on their
-          # own. Retry with bounded exponential backoff instead of failing the
-          # step on the first response, which is what happened before.
+          # own. Retry those with bounded exponential backoff, but not a
+          # hard quota/storage exhaustion (quotaExceeded, "storageQuotaExceeded",
+          # 429): that does not clear, and retrying it burned ~30 minutes of the
+          # upload window in production before the PixelDrain fallback ran.
           drive_retry() {
             local attempt=1 max=5 delay=30 out
+            drive_quota_exhausted=0
             while :; do
               if out="$("$@" 2>&1)"; then
                 printf '%s\n' "$out"
                 return 0
               fi
               printf '%s\n' "$out" >&2
-              if (( attempt >= max )) || ! grep -qiE 'rateLimitExceeded|userRateLimitExceeded|quotaExceeded|backendError|(^|[^0-9])(500|502|503|504)([^0-9]|$)' <<<"$out"; then
+              if grep -qiE 'storageQuotaExceeded|quotaExceeded|dailyLimitExceeded|(^|[^0-9])429([^0-9]|$)' <<<"$out"; then
+                printf '[Drive] quota exhausted; not retrying (falling back to the next mirror)\n' >&2
+                drive_quota_exhausted=1
+                return 1
+              fi
+              if (( attempt >= max )) || ! grep -qiE 'rateLimitExceeded|userRateLimitExceeded|backendError|(^|[^0-9])(500|502|503|504)([^0-9]|$)' <<<"$out"; then
                 return 1
               fi
               printf '[Drive] transient error (attempt %d/%d); retrying in %ds\n' "$attempt" "$max" "$delay" >&2
@@ -333,13 +341,19 @@ jobs:
           echo "[Drive] Uploading $filename"
           drive_retry timeout 3000 "${rc[@]}" copyto --checksum --drive-chunk-size 128M --retries 3 --low-level-retries 5 --stats 30s "out/$filename" "$target" || echo "::warning::Drive transfer returned an error; checking remote"
           verified=0
-          for attempt in 1 2 3; do
-            if timeout 90 "${rc[@]}" lsjson --stat --hash "$target" > "$tmp/info.json" &&
-              jq -e --arg name "$filename" --arg md5 "$md5" --argjson size "$size" '.Name == $name and .Size == $size and (.Hashes.MD5 // .Hashes.md5) == $md5' "$tmp/info.json" >/dev/null; then
-              verified=1; break
-            fi
-            sleep 15
-          done
+          # A quota refusal means the remote will not have the file: skip the
+          # verification loop and hand over to the PixelDrain fallback at once.
+          if [[ "${drive_quota_exhausted:-0}" == 1 ]]; then
+            echo "::warning::Drive quota exhausted; skipping verification and falling back to PixelDrain"
+          else
+            for attempt in 1 2 3; do
+              if timeout 90 "${rc[@]}" lsjson --stat --hash "$target" > "$tmp/info.json" &&
+                jq -e --arg name "$filename" --arg md5 "$md5" --argjson size "$size" '.Name == $name and .Size == $size and (.Hashes.MD5 // .Hashes.md5) == $md5' "$tmp/info.json" >/dev/null; then
+                verified=1; break
+              fi
+              sleep 15
+            done
+          fi
           [[ "$verified" == 1 ]] || { echo "::warning::Drive verification failed; falling back to PixelDrain"; exit 1; }
           url="$(timeout 90 "${rc[@]}" link "$target")"
           [[ "$url" =~ ^https://drive\.google\.com/(file/d/|open\?|uc\?) ]]
