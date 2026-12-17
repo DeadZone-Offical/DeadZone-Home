@@ -1,0 +1,45 @@
+name: GamingPlus V1.2 Notice Diagnostics
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/gamingplus-notice-diagnostics.yml'
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CAMPAIGN_ID: deadzone-gamingplus-v1.2-2026-12-17
+    steps:
+      - name: Read campaign delivery aggregates only
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          dbs="$(curl -fsS --max-time 25 -H "Authorization: Bearer $CF_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/d1/database?name=deadzone-bot")"
+          db="$(jq -er '[.result[] | select(.name=="deadzone-bot") | .uuid] | if length==1 then .[0] else error("database not uniquely resolved") end' <<<"$dbs")"
+          query() {
+            local payload response
+            payload="$(jq -cn --arg sql "$1" --arg id "$CAMPAIGN_ID" '{sql:$sql,params:(if ($sql|contains("?1")) then [$id] else [] end)}')"
+            response="$(curl -sS --max-time 25 -H "Authorization: Bearer $CF_API_TOKEN" -H 'Content-Type: application/json' -d "$payload" "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/d1/database/$db/query")"
+            jq -e '.success and (.result|all(.success))' <<<"$response" >/dev/null || { echo 'D1 diagnostic query failed' >&2; return 1; }
+            jq -c '[.result[].results[]]' <<<"$response"
+          }
+          tables="$(query "SELECT COUNT(*) AS present FROM sqlite_master WHERE type='table' AND name IN ('dz_v208_notice_campaigns','dz_v208_notice_recipients')")"
+          echo "Ledger tables: $tables"
+          if [[ "$(jq -r '.[0].present' <<<"$tables")" != 2 ]]; then
+            echo 'Campaign ledger not created yet.'
+            exit 0
+          fi
+          echo 'Campaign initialization/completion:'
+          query "SELECT initialized_at,completed_at FROM dz_v208_notice_campaigns WHERE campaign_id=?1"
+          echo 'Delivery status counts (no user IDs):'
+          query "SELECT status,COUNT(*) AS count FROM dz_v208_notice_recipients WHERE campaign_id=?1 GROUP BY status ORDER BY status"
+          echo 'Delivery error categories (no user IDs):'
+          query "SELECT error,COUNT(*) AS count FROM dz_v208_notice_recipients WHERE campaign_id=?1 AND error IN ('rate_limited','telegram_http_400','telegram_http_403','unverified_delivery') GROUP BY error"
+          echo 'Most recent successful delivery:'
+          query "SELECT MAX(sent_at) AS last_sent_at FROM dz_v208_notice_recipients WHERE campaign_id=?1 AND status='sent'"
