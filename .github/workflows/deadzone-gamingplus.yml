@@ -234,6 +234,48 @@ jobs:
           python3 bin/packaging/test_recovery_identity.py || fail "Recovery identity regression tests failed"
           echo "Loaded $count device/OS profiles using bundled GamingPlus Fastboot tools"
 
+      # Registry and scope gate. Automatic GamingPlus builds are China
+      # (CNXM) ROMs of HyperOS 3/4 only, and only for a device that has a
+      # complete, verified DeadZone-Devices profile for that OS. The bot's
+      # scheduler already filters, so this step is the server-side backstop:
+      # a mistargeted or hand-crafted dispatch is refused before any build.
+      - name: Validate GamingPlus scope
+        env:
+          SOURCE_URL: ${{ inputs.input_url }}
+          REQUEST_ID: ${{ inputs.request_id }}
+        run: |
+          set -Eeuo pipefail
+          fail() { printf '[ERROR] %s\n' "$1" | tee -a build_action.log; echo "::error::$1"; exit 1; }
+          filename="$(basename -- "${SOURCE_URL%%\?*}")"
+          version="$(printf '%s' "$filename" | grep -oE 'OS[1-4]\.[0-9]+\.[0-9]+\.[0-9]+\.[A-Z]{7}' | head -n 1 || true)"
+          [[ -n "$version" ]] || fail "Cannot read an OS version from the source archive name"
+          [[ "$version" =~ ^OS[34]\. ]] || fail "GamingPlus accepts only HyperOS 3 or 4 sources (got $version)"
+          [[ "$version" == *CNXM ]] || fail "GamingPlus accepts only China (CNXM) sources (got $version)"
+          codename="$(printf '%s' "$filename" | sed -E 's/^(miui_)?([a-z0-9]+)[-_].*/\2/' | tr '[:upper:]' '[:lower:]')"
+          [[ "$codename" =~ ^[a-z][a-z0-9_]{0,31}$ ]] || fail "Cannot read a device codename from the source archive name"
+          os="${version%%.*}"
+          profile="$DEADZONE_DEVICE_REGISTRY/$codename/$os"
+          [[ -d "$profile" ]] || fail "DeadZone-Devices has no $os profile for $codename"
+          for part in flash super format source; do
+            [[ -s "$profile/$part.json" ]] || fail "DeadZone-Devices $os profile for $codename is incomplete ($part.json)"
+          done
+          python3 - "$profile" "$codename" "$os" <<'PY'
+          import json, sys
+          from pathlib import Path
+          profile, codename, os_generation = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+          for part in ("flash", "super", "format", "source"):
+              data = json.loads((profile / f"{part}.json").read_text("utf-8"))
+              # super/format carry only the verified flag; flash/source
+              # also declare the device identity they were built for.
+              if "codename" in data and data["codename"] != codename:
+                  sys.exit(f"[ERROR] {part}.json codename mismatch for {codename}/{os_generation}")
+              if "os_version" in data and data["os_version"] != os_generation:
+                  sys.exit(f"[ERROR] {part}.json identity mismatch for {codename}/{os_generation}")
+              if data.get("verified") is not True:
+                  sys.exit(f"[ERROR] {part}.json is not verified for {codename}/{os_generation}")
+          print(f"[OK] Verified GamingPlus scope {codename} / {os_generation} / {version}")
+          PY
+
       - name: Set timezone
         run: sudo timedatectl set-timezone Africa/Cairo
 
