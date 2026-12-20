@@ -75,7 +75,6 @@ jobs:
           apk="$(find "$PWD/build/diag/system_ext" -type f -name MiuiSystemUI.apk | head -n 1)"
           [[ -s $apk ]] || { echo "::error::MiuiSystemUI.apk not found"; exit 1; }
           echo "APK=$apk sha256=$(sha256sum "$apk" | cut -d' ' -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
-          mkdir -p "$PWD/build/diag/apk"
           java -jar bin/apktool/apke.jar d -i "$apk" -o "$PWD/build/diag/apk" || {
             echo "::error::APKEditor decode failed"; exit 1; }
           find "$PWD/build/diag/apk" -type f -name 'MiuiGxzwQuickOpenView*.smali' -print -exec wc -l {} \;
