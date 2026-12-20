@@ -64,11 +64,13 @@ jobs:
         working-directory: toolbuild
         run: |
           set -Eeuo pipefail
+          export PATH="$PWD/bin/Linux/x86_64:$PATH"
           work="$PWD/build/baserom/images"
           mkdir -p "$PWD/build/diag/system_ext"
-          if [[ -s $work/system_ext.img ]]; then
-            extract.erofs -x -i "$work/system_ext.img" -o "$PWD/build/diag/system_ext" >/dev/null 2>&1 || \
-              extract.erofs --extract --image "$work/system_ext.img" --target-dir "$PWD/build/diag/system_ext" >/dev/null
+          [[ -s $work/system_ext.img ]] || { echo "::error::system_ext.img missing"; exit 1; }
+          erofs_cmd=$(command -v extract.erofs || echo "$PWD/bin/Linux/x86_64/extract.erofs")
+          if ! "$erofs_cmd" -x -i "$work/system_ext.img" -o "$PWD/build/diag/system_ext" >/dev/null 2>&1; then
+            "$erofs_cmd" --extract --image "$work/system_ext.img" --target-dir "$PWD/build/diag/system_ext" >/dev/null
           fi
           apk="$(find "$PWD/build/diag/system_ext" -type f -name MiuiSystemUI.apk | head -n 1)"
           [[ -s $apk ]] || { echo "::error::MiuiSystemUI.apk not found"; exit 1; }
