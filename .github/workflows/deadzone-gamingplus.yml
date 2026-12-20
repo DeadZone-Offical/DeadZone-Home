@@ -32,12 +32,12 @@ on:
 permissions:
   contents: read
 
-# One job. The source validation (bin/ci/validate.sh) runs inside the build,
-# only when GamingPlus source files changed since the last successful
-# validation of the exact commit being built (see the cache restore/save in
-# Prepare Environment and Build GamingPlus). Manual builds support every ROM
-# generation, region, device and download provider; the China-only OS3/OS4
-# selection for automatic builds lives in the Telegram bot scheduler, not here.
+# One production job. The source validation (bin/ci/validate.sh) runs inside the
+# build, only when GamingPlus source files changed since the exact commit being
+# built was last validated (see the validation cache in Prepare Environment).
+# Manual builds support every ROM generation, region, device and download
+# provider; the China-only OS3/OS4 selection for automatic builds lives in the
+# Telegram bot scheduler, not in this workflow.
 jobs:
   gamingplus:
     name: Build GamingPlus ROM
@@ -56,6 +56,9 @@ jobs:
       DEADZONE_PROJECT: gamingplus
       DEADZONE_VERBOSE: '1'
       DEADZONE_LOG_FILE: ${{ github.workspace }}/build_action.log
+      DEADZONE_STAGE_FILE: ${{ github.workspace }}/build_stage.txt
+      DEADZONE_PROGRESS_FILE: ${{ github.workspace }}/build_progress.txt
+      DEADZONE_RUNTIME_DIR: ${{ github.workspace }}/runtime
 
     steps:
       # ---------------------------------------------------------------- 1
@@ -70,17 +73,6 @@ jobs:
           persist-credentials: false
 
       # ---------------------------------------------------------------- 2
-      # One cache step for the source regression results: keyed on the exact
-      # GamingPlus commit being built, restored at job start and saved at job
-      # end (actions/cache does both), so a rebuild of the same source skips
-      # the expensive suites.
-      - name: Restore Source Validation
-        id: validation_cache
-        uses: actions/cache@v4
-        with:
-          path: .deadzone-validation
-          key: gp-validation-${{ hashFiles('toolbuild/.git/HEAD') }}
-
       - name: Prepare Environment
         working-directory: ${{ github.workspace }}
         env:
@@ -127,13 +119,13 @@ jobs:
           count="$(find "$registry" -mindepth 3 -maxdepth 3 -type f -name flash.json | wc -l)"
           (( count > 0 )) || { echo "::error::DeadZone-Devices has no supported device profiles"; exit 1; }
           printf 'DEADZONE_DEVICE_REGISTRY=%s\nDEADZONE_DEVICE_REGISTRY_SHA=%s\n' "$registry" "$(git -C "$registry" rev-parse HEAD)" >> "$GITHUB_ENV"
-          # Toolchain: the bundled platform tools, Java 17 and the Python modules.
+          # Toolchain: bundled platform tools, Java 17 and the Python modules.
           for binary in linux/fastboot macos/fastboot windows/fastboot.exe windows/adb.exe windows/AdbWinApi.dll windows/AdbWinUsbApi.dll windows/libwinpthread-1.dll; do
             test -s "toolbuild/bin/script2flash/bin/$binary" || { echo "::error::Missing bundled platform tool: $binary"; exit 1; }
           done
           chmod -R u+rwX toolbuild/bin
           find toolbuild/bin/Linux/x86_64 -type f -exec chmod u+x {} +
-          chmod +x toolbuild/build.sh toolbuild/packROM.sh toolbuild/uploadROM.sh
+          chmod +x toolbuild/build.sh toolbuild/packROM.sh toolbuild/uploadROM.sh toolbuild/bin/ci/upload_rom.sh toolbuild/bin/ci/report_stage.sh
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             aria2 jq python-is-python3 wget python3 python3-pip \
@@ -156,9 +148,15 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # Source validation results are reused for the exact GamingPlus commit
-      # (key includes the commit SHA), so a rebuild of the same source skips the
-      # regression suites. A miss runs them once inside "Build GamingPlus".
+      # Source validation results are reused for the exact GamingPlus commit:
+      # the key is the commit SHA, so a rebuild of the same source skips the
+      # regression suites while any source change forces them to run again.
+      - name: Restore Source Validation
+        id: validation_cache
+        uses: actions/cache@v4
+        with:
+          path: .deadzone-validation
+          key: gp-validation-${{ hashFiles('toolbuild/.git/HEAD') }}
 
       # ---------------------------------------------------------------- 3
       - name: Download ROM
@@ -187,13 +185,10 @@ jobs:
 
       # ---------------------------------------------------------------- 4
       - name: Build GamingPlus
-        id: build_stage
         env:
           INPUT_URL: ${{ inputs.input_url }}
         run: |
           set -Eeuo pipefail
-          export DEADZONE_STAGE_FILE="$GITHUB_WORKSPACE/build_stage.txt"
-          export DEADZONE_PROGRESS_FILE="$GITHUB_WORKSPACE/build_progress.txt"
           source bin/logging.sh
           dz_build_start
           # Reuse the downloaded archive (a URL would be fetched again by getROM.sh).
@@ -212,40 +207,42 @@ jobs:
             mkdir -p "$GITHUB_WORKSPACE/.deadzone-validation"
             for group in static apk contracts; do
               dz_stage "Validating Sources"
-              if ! bash bin/ci/validate.sh "$group" >>"$GITHUB_WORKSPACE/build_action.log" 2>&1; then
-                tail -n 20 "$GITHUB_WORKSPACE/build_action.log" >&2
+              if ! bash bin/ci/validate.sh "$group" >>"$DEADZONE_LOG_FILE" 2>&1; then
+                tail -n 20 "$DEADZONE_LOG_FILE" >&2
                 dz_error "Source validation failed ($group); see the diagnostics log"
                 exit 1
               fi
             done
             printf '%s\n' "$(git rev-parse HEAD)" > "$GITHUB_WORKSPACE/.deadzone-validation/validated_commit"
           fi
-          # Mandatory per-ROM check: the Recovery identity must have a verified
-          # DeadZone-Devices profile (build.sh enforces it from the registry) and
-          # the bundled script contracts are compiled before the build starts.
+          # Mandatory per-ROM checks: the bundled script contracts compile, the
+          # Recovery identity regression passes, and the Recovery identity must
+          # have a verified DeadZone-Devices profile (enforced by build.sh).
           python3 -m py_compile notify.py
-          test -f bin/packaging/test_recovery_identity.py && python3 bin/packaging/test_recovery_identity.py
+          if [[ -f bin/packaging/test_recovery_identity.py ]]; then
+            python3 bin/packaging/test_recovery_identity.py
+          fi
           for script in build.sh packROM.sh uploadROM.sh bin/ddevice/fetchINFO.sh bin/package/patchpackage.sh; do
             bash -n "$script"
           done
           set +e
-          sudo env "PATH=$PWD/bin/Linux/x86_64:$PATH" \
+          sudo -E env "PATH=$PWD/bin/Linux/x86_64:$PATH" \
             "DEADZONE_DEVICE_REGISTRY=$DEADZONE_DEVICE_REGISTRY" \
             "DEADZONE_DEVICE_REGISTRY_SHA=$DEADZONE_DEVICE_REGISTRY_SHA" \
             "DEADZONE_REQUEST_ID=$DEADZONE_REQUEST_ID" \
+            "DEADZONE_CALLBACK_URL=$DEADZONE_CALLBACK_URL" \
+            "DEADZONE_EVENT_SECRET=${DEADZONE_EVENT_SECRET:-}" \
+            "DEADZONE_RUNTIME_DIR=$DEADZONE_RUNTIME_DIR" \
             "DEADZONE_LOG_FILE=$DEADZONE_LOG_FILE" \
             "DEADZONE_STAGE_FILE=$DEADZONE_STAGE_FILE" \
             "DEADZONE_PROGRESS_FILE=$DEADZONE_PROGRESS_FILE" \
+            "DEADZONE_VERBOSE=$DEADZONE_VERBOSE" \
             "JAVA_HOME=$JAVA_HOME" "DEADZONE_MANAGED_NOTIFICATIONS=1" \
             bash build.sh "$archive" "$GITHUB_REPOSITORY" gamingplus "$BUILDER_NAME" "$BUILDER_ID" 2>&1 \
-            | tee -a "$GITHUB_WORKSPACE/build_action.log" \
-            | python3 "$GITHUB_WORKSPACE/.github/scripts/deadzone_console.py" "Build GamingPlus"
+            | python3 bin/ci/console_filter.py "Build GamingPlus"
           rc=${PIPESTATUS[0]}
           set -e
-          stage="$(cat "$DEADZONE_STAGE_FILE" 2>/dev/null || echo Unknown)"
-          seconds=$(( $(date +%s) - $(cat "$DEADZONE_STAGE_FILE.start" 2>/dev/null || echo "$(date +%s)") ))
-          printf 'stage=%s\nseconds=%s\n' "$stage" "$seconds" >> "$GITHUB_OUTPUT"
-          printf 'DEADZONE_BUILD_STAGE=%s\nDEADZONE_BUILD_SECONDS=%s\n' "$stage" "$seconds" >> "$GITHUB_ENV"
+          # The console filter already holds the full text in build_action.log.
           exit "$rc"
 
       # ---------------------------------------------------------------- 5
@@ -255,8 +252,6 @@ jobs:
           source bin/logging.sh
           codename="$(tr -d '\r\n' < bin/ddevice/device_f.txt | tr '[:upper:]' '[:lower:]')"
           version="$(tr -d '\r\n' < bin/ddevice/base_rom_code.txt)"
-          romtype="$(tr -d '\r\n' < bin/ddevice/romtype.txt)"
-          archive="$(cat build/.deadzone/source_archive.txt)"
           # Device compatibility check: the verified stock flash plan must be
           # strict for this device/OS before anything is packed.
           if ! python3 bin/packaging/load_flash_manifest.py "$PWD" "$codename" "$version" \
@@ -265,35 +260,36 @@ jobs:
             echo "::error::Fastboot manifest incompatible with GamingPlus for $codename / $version."
             exit 2
           fi
-          if [[ -n "$DEADZONE_REQUEST_ID" ]]; then
-            python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" packaging --project gamingplus --request-id "$DEADZONE_REQUEST_ID" --message "Packing Super" || true
-          else
+          bash bin/ci/report_stage.sh packaging "Packing Super"
+          if [[ -z "$DEADZONE_REQUEST_ID" ]]; then
             python3 notify.py pack "$GITHUB_REPOSITORY" "$INPUT_URL" gamingplus "$BUILDER_NAME" "$BUILDER_ID" || true
           fi
           df -h / "$PWD" >&2
-          sudo env "PATH=$PWD/bin/Linux/x86_64:$PATH" \
+          sudo -E env "PATH=$PWD/bin/Linux/x86_64:$PATH" \
             "DEADZONE_DEVICE_REGISTRY=$DEADZONE_DEVICE_REGISTRY" \
             "DEADZONE_DEVICE_REGISTRY_SHA=$DEADZONE_DEVICE_REGISTRY_SHA" \
             "DEADZONE_REQUEST_ID=$DEADZONE_REQUEST_ID" \
+            "DEADZONE_RUNTIME_DIR=$DEADZONE_RUNTIME_DIR" \
             "DEADZONE_LOG_FILE=$DEADZONE_LOG_FILE" \
-            "DEADZONE_STAGE_FILE=$GITHUB_WORKSPACE/build_stage.txt" \
-            "DEADZONE_PROGRESS_FILE=$GITHUB_WORKSPACE/build_progress.txt" \
-            bash packROM.sh 2>&1 | tee -a "$DEADZONE_LOG_FILE" | python3 "$GITHUB_WORKSPACE/.github/scripts/deadzone_console.py" "Pack Super"
+            "DEADZONE_STAGE_FILE=$DEADZONE_STAGE_FILE" \
+            "DEADZONE_PROGRESS_FILE=$DEADZONE_PROGRESS_FILE" \
+            bash packROM.sh 2>&1 | python3 bin/ci/console_filter.py "Pack Super"
           test -s build/baserom/images/super.img
 
       # ---------------------------------------------------------------- 6
       - name: Create ROM Package
         run: |
           set -Eeuo pipefail
-          sudo env "PATH=$PWD/bin/Linux/x86_64:$PATH" \
+          sudo -E env "PATH=$PWD/bin/Linux/x86_64:$PATH" \
             "DEADZONE_DEVICE_REGISTRY=$DEADZONE_DEVICE_REGISTRY" \
             "DEADZONE_DEVICE_REGISTRY_SHA=$DEADZONE_DEVICE_REGISTRY_SHA" \
             "DEADZONE_REQUEST_ID=$DEADZONE_REQUEST_ID" \
+            "DEADZONE_RUNTIME_DIR=$DEADZONE_RUNTIME_DIR" \
             "DEADZONE_LOG_FILE=$DEADZONE_LOG_FILE" \
-            "DEADZONE_STAGE_FILE=$GITHUB_WORKSPACE/build_stage.txt" \
-            "DEADZONE_PROGRESS_FILE=$GITHUB_WORKSPACE/build_progress.txt" \
+            "DEADZONE_STAGE_FILE=$DEADZONE_STAGE_FILE" \
+            "DEADZONE_PROGRESS_FILE=$DEADZONE_PROGRESS_FILE" \
             "GAMINGPLUS_PACKAGE_ONLY=1" \
-            bash uploadROM.sh 2>&1 | tee -a "$DEADZONE_LOG_FILE" | python3 "$GITHUB_WORKSPACE/.github/scripts/deadzone_console.py" "Create ROM Package"
+            bash uploadROM.sh 2>&1 | python3 bin/ci/console_filter.py "Create ROM Package"
           filename="$(tr -d '\r\n' < bin/ddevice/output_zip.txt)"
           [[ "$filename" == "$(basename -- "$filename")" && "$filename" == *.zip ]]
           test -s "out/$filename"
@@ -305,16 +301,13 @@ jobs:
         env:
           DEADZONE_RCLONE_CONFIG_BASE64: ${{ secrets.DEADZONE_RCLONE_CONFIG_BASE64 }}
           PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
-          DEADZONE_RUNTIME_DIR: ${{ github.workspace }}/runtime
           DEADZONE_REPO: ${{ github.repository }}
           DEADZONE_INPUT_URL: ${{ github.event.inputs.input_url }}
           DEADZONE_BUILDER_NAME: ${{ github.event.inputs.builder_name }}
           DEADZONE_BUILDER_ID: ${{ github.event.inputs.builder_id }}
         run: |
           set -Eeuo pipefail
-          bash "$GITHUB_WORKSPACE/.github/scripts/upload_deadzone_rom.sh" 2>&1 \
-            | tee -a "$DEADZONE_LOG_FILE" \
-            | python3 "$GITHUB_WORKSPACE/.github/scripts/deadzone_console.py" "Upload and Verify"
+          bash bin/ci/upload_rom.sh 2>&1 | python3 bin/ci/console_filter.py "Upload and Verify"
 
       # ---------------------------------------------------------------- 8
       - name: Telegram and Catalog
@@ -322,16 +315,15 @@ jobs:
         continue-on-error: true
         env:
           JOB_STATUS: ${{ job.status }}
-          STAGE: ${{ env.DEADZONE_BUILD_STAGE }}
-          DEADZONE_BUILD_SECONDS: ${{ env.DEADZONE_BUILD_SECONDS }}
           TELEGRAM_BOT_TOKEN: ${{ env.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHANNEL_ID: ${{ env.TELEGRAM_DISCUSSION_ID }}
         run: |
           set -uo pipefail
-          python3 "$GITHUB_WORKSPACE/.github/scripts/deadzone_summary.py" result \
+          python3 bin/ci/build_summary.py result \
             --status "$([[ "$JOB_STATUS" == success ]] && echo success || { [[ "$JOB_STATUS" == cancelled ]] && echo cancelled || echo failure; })" \
-            --root toolbuild --size "${DEADZONE_FILE_SIZE:-}" \
-            --duration "${DEADZONE_BUILD_SECONDS:-}" --stage "${STAGE:-}" || true
+            --root . --size "${DEADZONE_FILE_SIZE:-}" \
+            --duration "$(( $(date +%s) - $(cat "$DEADZONE_STAGE_FILE.start" 2>/dev/null || date +%s) ))" \
+            --stage "$(cat "$DEADZONE_STAGE_FILE" 2>/dev/null || echo Unknown)" || true
           if [[ "$DEADZONE_REQUEST_ID" != "" ]]; then
             exit 0
           fi
@@ -364,9 +356,8 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           JOB_STATUS: ${{ job.status }}
-          PREPARE_OUTCOME: ${{ steps.prepare_fastboot.outcome }}
         run: |
-          if [[ ! -f "$GITHUB_WORKSPACE/runtime/report_build_event.py" || -z "${DEADZONE_EVENT_SECRET:-}" ]]; then
+          if [[ ! -f "$DEADZONE_RUNTIME_DIR/report_build_event.py" || -z "${DEADZONE_EVENT_SECRET:-}" ]]; then
             echo "::warning::Cannot report GamingPlus result: runtime or event secret unavailable"
             exit 0
           fi
@@ -380,7 +371,7 @@ jobs:
             reason="$(grep -E '^\[BLOCKER\]|^\[ERROR\]|^\[DEADZONE\] FAILED|^DeadZone-Devices profile refused:' "$DEADZONE_LOG_FILE" | tail -n 1 | cut -c1-400 || true)"
             [[ -z "$reason" ]] || message="$reason"
           fi
-          python3 "$GITHUB_WORKSPACE/runtime/report_build_event.py" "$status" --project gamingplus --message "$message"
+          python3 "$DEADZONE_RUNTIME_DIR/report_build_event.py" "$status" --project gamingplus --message "$message"
 
       - name: Upload diagnostics
         if: always()
