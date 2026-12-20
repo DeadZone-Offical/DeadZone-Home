@@ -156,7 +156,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .deadzone-validation
-          key: gp-validation-${{ hashFiles('toolbuild/.git/HEAD') }}
+          key: gp-validation-${{ hashFiles('toolbuild/bin/**', 'toolbuild/*.sh', 'toolbuild/Version') }}
 
       # ---------------------------------------------------------------- 3
       - name: Download ROM
