@@ -76,10 +76,10 @@ jobs:
           [[ -s $apk ]] || { echo "::error::MiuiSystemUI.apk not found"; exit 1; }
           echo "APK=$apk sha256=$(sha256sum "$apk" | cut -d' ' -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
           mkdir -p "$PWD/build/diag/apk"
-          java -cp bin/apktool/apke.jar org.jf.baksmali.Main d --api 36 "$apk" -o "$PWD/build/diag/apk" || {
-            echo "::error::baksmali failed"; exit 1; }
-          find "$PWD/build/diag/apk" -type f -path "*MiuiGxzwQuickOpenView.smali" -print -exec wc -l {} \;
-          grep -n "startShowQuickOpenItemAnimation" -r "$PWD/build/diag/apk" --include=MiuiGxzwQuickOpenView.smali | head
+          java -jar bin/apktool/apke.jar d -i "$apk" -o "$PWD/build/diag/apk" || {
+            echo "::error::APKEditor decode failed"; exit 1; }
+          find "$PWD/build/diag/apk" -type f -name 'MiuiGxzwQuickOpenView*.smali' -print -exec wc -l {} \;
+          grep -n "startShowQuickOpenItemAnimation" -r "$PWD/build/diag/apk" --include='MiuiGxzwQuickOpenView*.smali' | head
 
       - name: Upload diagnostics
         if: always()
@@ -87,7 +87,6 @@ jobs:
         with:
           name: gxzw-diagnostics
           path: |
-            toolbuild/build/diag/apk/**/MiuiGxzwQuickOpenView.smali
-            toolbuild/build/diag/apk/**/MiuiGxzwQuickOpenView\$*.smali
+            toolbuild/build/diag/apk/**/MiuiGxzwQuickOpenView*.smali
           if-no-files-found: warn
           retention-days: 2
