@@ -28,13 +28,19 @@ on:
         description: 'Bot build event endpoint'
         required: false
         type: string
+      skip_source_validation:
+        description: 'Build even if this source commit has no successful validation run'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
-# One production job. The source validation (bin/ci/validate.sh) runs inside the
-# build, only when GamingPlus source files changed since the exact commit being
-# built was last validated (see the validation cache in Prepare Environment).
+# One production job. Development regression suites do not run here: the
+# separate "GamingPlus Source Validation" workflow (source-validation.yml in the
+# GamingPlus repository) validates a commit, and Download ROM refuses to fetch a
+# ROM until the exact checked-out commit has a successful validation run.
 # Manual builds support every ROM generation, region, device and download
 # provider; the China-only OS3/OS4 selection for automatic builds lives in the
 # Telegram bot scheduler, not in this workflow.
@@ -128,7 +134,7 @@ jobs:
           chmod +x toolbuild/build.sh toolbuild/packROM.sh toolbuild/uploadROM.sh toolbuild/bin/ci/upload_rom.sh toolbuild/bin/ci/report_stage.sh
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            aria2 jq python-is-python3 wget python3 python3-pip \
+            aria2 jq python-is-python3 wget python3 python3-pip openjdk-17-jdk-headless \
             lz4 xz-utils zlib1g-dev gcc g++ libc6 libstdc++6 \
             busybox zip unzip 7zip zipalign zstd bc erofs-utils erofsfuse \
             android-sdk-libsparse-utils xmlstarlet aapt rsync curl brotli
@@ -137,26 +143,14 @@ jobs:
           if [[ -n "$DEADZONE_RCLONE_CONFIG_BASE64" ]]; then
             command -v rclone >/dev/null || sudo apt-get install -y --no-install-recommends rclone
           fi
+          # The ROM toolchain is Java 17: pin it for every later step.
+          java_home="$(dirname -- "$(dirname -- "$(readlink -f /usr/lib/jvm/java-17-openjdk-amd64/bin/java)")")"
+          printf 'JAVA_HOME=%s\n' "$java_home" >> "$GITHUB_ENV"
+          printf '%s\n' "$java_home/bin" >> "$GITHUB_PATH"
           sudo timedatectl set-timezone Africa/Cairo
           python3 -m compileall -q toolbuild/bin/packaging toolbuild/bin/tools || { echo "::error::Fastboot Python compilation failed"; exit 1; }
-          # Java 17 and the runner's Python are reused; only missing packages
-          # were installed above.
-
-      - name: Set up Java 17
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      # Source validation results are reused for the exact GamingPlus commit:
-      # the key is the commit SHA, so a rebuild of the same source skips the
-      # regression suites while any source change forces them to run again.
-      - name: Restore Source Validation
-        id: validation_cache
-        uses: actions/cache@v4
-        with:
-          path: .deadzone-validation
-          key: gp-validation-${{ hashFiles('toolbuild/bin/**', 'toolbuild/*.sh', 'toolbuild/Version') }}
+          # The runner's Python is reused; only missing packages were
+          # installed above.
 
       # ---------------------------------------------------------------- 3
       - name: Download ROM
@@ -166,6 +160,25 @@ jobs:
           set -Eeuo pipefail
           source bin/logging.sh
           dz_build_start
+          # Source readiness: the exact checked-out commit must have passed the
+          # source validation workflow. Nothing is downloaded before this.
+          if [[ "${{ inputs.skip_source_validation }}" != true ]]; then
+            sha="$(git rev-parse HEAD)"
+            repo="DeadZone-Offical/DeadZone-Xiaomi-GamingPlus"
+            runs="$(curl -fsS --retry 3 --max-time 30 \
+              -H "Authorization: Bearer ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}" \
+              -H 'Accept: application/vnd.github+json' \
+              "https://api.github.com/repos/$repo/actions/workflows/source-validation.yml/runs?head_sha=$sha&status=success&per_page=1")"
+            count="$(jq -r '.total_count // 0' <<<"$runs")"
+            if [[ "$count" -lt 1 ]]; then
+              dz_error "Source $sha has no successful validation run; refusing to build"
+              echo "::error::Source validation is not ready for $sha. Run the GamingPlus Source Validation workflow for this commit, or dispatch with skip_source_validation."
+              exit 1
+            fi
+            dz_passed "Source validation" "$sha"
+          else
+            dz_warn "Source validation readiness check skipped by request"
+          fi
           url="$SOURCE_URL"
           if [[ "$url" != http* ]]; then
             [[ -f "$url" ]] || { dz_error "Source ROM not found: $url"; exit 1; }
@@ -198,26 +211,10 @@ jobs:
           if [[ -z "$archive" || ! -s "$archive" ]]; then
             archive="$INPUT_URL"
           fi
-          # Expensive source regression tests: only when this exact source is
-          # not already validated (the cache key is the GamingPlus commit).
-          # Output is kept in the log; a failure is always shown.
-          if [[ "${{ steps.validation_cache.outputs.cache-hit }}" != true ||
-                ! -f "$GITHUB_WORKSPACE/.deadzone-validation/validated_commit" ||
-                "$(cat "$GITHUB_WORKSPACE/.deadzone-validation/validated_commit")" != "$(git rev-parse HEAD)" ]]; then
-            mkdir -p "$GITHUB_WORKSPACE/.deadzone-validation"
-            for group in static apk contracts; do
-              dz_stage "Validating Sources"
-              if ! bash bin/ci/validate.sh "$group" >>"$DEADZONE_LOG_FILE" 2>&1; then
-                tail -n 20 "$DEADZONE_LOG_FILE" >&2
-                dz_error "Source validation failed ($group); see the diagnostics log"
-                exit 1
-              fi
-            done
-            printf '%s\n' "$(git rev-parse HEAD)" > "$GITHUB_WORKSPACE/.deadzone-validation/validated_commit"
-          fi
           # Mandatory per-ROM checks: the bundled script contracts compile, the
           # Recovery identity regression passes, and the Recovery identity must
           # have a verified DeadZone-Devices profile (enforced by build.sh).
+          # (Development suites run in the Source Validation workflow.)
           python3 -m py_compile notify.py
           if [[ -f bin/packaging/test_recovery_identity.py ]]; then
             python3 bin/packaging/test_recovery_identity.py
