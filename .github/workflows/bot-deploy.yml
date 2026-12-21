@@ -3,6 +3,7 @@ name: DeadZone-Bot Deploy
 run-name: 🚀 DeadZone-Bot · ${{ github.event.inputs.mode || 'auto' }} · ${{ github.actor }}
 
 # Public CI/CD entry point for the DeadZone-Bot Cloudflare Worker.
+# Release: show only the latest GamingPlus build per OS and region in /dz (Bot 21c95c1).
 # Release: retire Stable from the bot menus, scheduled builds and /dz (Bot 2007b9f).
 # Release: publish verified manual and scheduled GamingPlus builds to /dz and the discussion group (Bot da954b1).
 # Release: deploy the CI-verified one-time GamingPlus V1.2 announcement (Bot 93af5a3).
