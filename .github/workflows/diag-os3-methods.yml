@@ -16,6 +16,7 @@ jobs:
           ref: main
           lfs: true
           persist-credentials: false
+          token: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
           path: gp
       - name: Tools
         run: |
