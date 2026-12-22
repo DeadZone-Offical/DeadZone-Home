@@ -42,8 +42,15 @@ jobs:
           set -Eeuo pipefail
           cd gp
           mkdir -p work/smali
-          java -cp bin/apktool/baksmaliv2.jar org.jf.baksmali.Main d --api 35 ../jars/services.jar -o work/smali 2>&1 | tee ../decompile.log
-          ls -lh ../jars/
+          mkdir -p ../dex
+          unzip -q -o ../jars/services.jar 'classes*.dex' -d ../dex
+          ls -lh ../dex
+          for d in ../dex/classes*.dex; do
+            n=${d##*/}; n=${n%.dex}
+            if [ "$n" = "classes" ]; then out=work/smali; else out=work/smali_classes${n#classes}; fi
+            java -cp bin/apktool/apke.jar org.jf.baksmali.Main d --api 35 "$d" -o "$out" 2>&1 | tee -a ../decompile.log
+          done
+          find work -name 'PackageManagerServiceUtils.smali' | tee -a ../decompile.log
           f=$(find work/smali -path '*PackageManagerServiceUtils.smali' | head -1)
           echo "SMALI FILE: $f"
           grep -n '\.method' "$f" | grep -i 'checkDowngrade\|matchSignatures\|verifySignatures' | tee ../methods.txt
