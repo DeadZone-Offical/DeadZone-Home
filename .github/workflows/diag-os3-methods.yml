@@ -42,7 +42,8 @@ jobs:
           set -Eeuo pipefail
           cd gp
           mkdir -p work/smali
-          java -cp bin/apktool/apke.jar org.jf.baksmali.Main d --api 35 ../jars/services.jar -o work/smali
+          java -cp bin/apktool/baksmaliv2.jar org.jf.baksmali.Main d --api 35 ../jars/services.jar -o work/smali 2>&1 | tee ../decompile.log
+          ls -lh ../jars/
           f=$(find work/smali -path '*PackageManagerServiceUtils.smali' | head -1)
           echo "SMALI FILE: $f"
           grep -n '\.method' "$f" | grep -i 'checkDowngrade\|matchSignatures\|verifySignatures' | tee ../methods.txt
@@ -54,6 +55,7 @@ jobs:
           name: os3-methods
           path: |
             methods.txt
+            decompile.log
             gp/work/smali/**/PackageManagerServiceUtils.smali
           if-no-files-found: ignore
           retention-days: 7
