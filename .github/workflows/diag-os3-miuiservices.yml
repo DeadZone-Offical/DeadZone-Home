@@ -25,65 +25,31 @@ jobs:
           sudo apt-get install -y --no-install-recommends openjdk-17-jdk-headless unzip python3 python3-pip erofs-utils android-sdk-libsparse-utils
           chmod -R u+rwX gp/bin
           find gp/bin/Linux/x86_64 -type f -exec chmod u+x {} + 2>/dev/null || true
-      - name: Download + extract miui-services.jar
+      - name: Download + extract jars
         run: |
           set -Eeuo pipefail
           curl -fSL --retry 5 -o rom.zip "$ROM_URL"
           unzip -q rom.zip payload.bin -d payload
           python3 -m pip install --quiet protobuf
           gp/bin/Linux/x86_64/payload-extract extract -o images payload/payload.bin
-          ls -lh images | head -30
-          sudo mkdir -p /mnt/system_ext
-          sudo mount -t erofs -o ro,loop images/system_ext.img /mnt/system_ext
+          ls -lh images
           mkdir -p jars
-          sudo find /mnt/system_ext -name miui-services.jar -exec cp {} jars/ \;
-          sudo chown "$USER" jars/*
+          i=0
+          for img in images/*.img; do
+            i=$((i+1))
+            mp=/mnt/p$i
+            sudo mkdir -p "$mp"
+            sudo mount -t erofs -o ro,loop "$img" "$mp" 2>/dev/null || { echo "skip $img"; continue; }
+            part=$(basename "$img" .img)
+            sudo find "$mp" -name 'miui-services.jar' -exec cp {} "jars/miui-services.$part.jar" \; 2>/dev/null || true
+            sudo umount "$mp"
+          done
+          sudo chown -R "$USER" jars
           ls -lh jars/
-      - name: Decompile and collect failing classes
-        run: |
-          set -Eeuo pipefail
-          cd gp
-          mkdir -p work/smali ../dex
-          unzip -q -o ../jars/miui-services.jar 'classes*.dex' -d ../dex
-          for d in ../dex/classes*.dex; do
-            n=${d##*/}; n=${n%.dex}
-            if [ "$n" = "classes" ]; then out=work/smali; else out=work/smali_classes${n#classes}; fi
-            java -cp bin/apktool/apke.jar org.jf.baksmali.Main d --api 35 "$d" -o "$out" 2>&1 | tee -a ../decompile.log
-          done
-          mkdir -p ../collected
-          classes=(
-            com/android/server/DeviceIdleControllerStubImpl
-            com/android/server/am/BroadcastQueueModernStubImpl
-            com/android/server/am/MiProcessTracker
-            com/android/server/am/PreStartFeedbackImpl
-            com/android/server/am/ProcessPolicy
-            com/android/server/clipboard/ClipboardServiceStubImpl
-            com/android/server/display/DisplayFeatureManagerService
-            com/android/server/input/InputManagerServiceStubImpl
-            com/android/server/inputmethod/InputMethodManagerServiceImpl
-            com/android/server/location/gnss/gnssSelfRecovery/Utils
-            com/android/server/location/util/GnssCustFeatureHelper
-            com/android/server/pm/PackageManagerServiceImpl
-            'com/xiaomi/NetworkBoost/slaservice/SLAAppLib$2'
-          )
-          for c in "${classes[@]}"; do
-            f=$(find work -path "*/$c.smali" | head -1)
-            if [ -n "$f" ]; then
-              mkdir -p "../collected/$(dirname "$c")"
-              cp "$f" "../collected/$c.smali"
-              echo "COLLECTED $c <- $f"
-            else
-              echo "MISSING $c" | tee -a ../missing.txt
-            fi
-          done
-          find ../collected -type f | wc -l
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: os3-miuiservices-classes
-          path: |
-            collected/**
-            decompile.log
-            missing.txt
+          name: os3-miuiservices-jar
+          path: jars/*
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 5
