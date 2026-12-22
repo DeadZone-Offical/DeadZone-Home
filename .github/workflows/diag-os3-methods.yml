@@ -51,7 +51,7 @@ jobs:
             java -cp bin/apktool/apke.jar org.jf.baksmali.Main d --api 35 "$d" -o "$out" 2>&1 | tee -a ../decompile.log
           done
           find work -name 'PackageManagerServiceUtils.smali' | tee -a ../decompile.log
-          f=$(find work/smali -path '*PackageManagerServiceUtils.smali' | head -1)
+          f=$(find work -path '*PackageManagerServiceUtils.smali' | head -1)
           echo "SMALI FILE: $f"
           grep -n '\.method' "$f" | grep -i 'checkDowngrade\|matchSignatures\|verifySignatures' | tee ../methods.txt
           echo "=== checkDowngrade bodies ==="
