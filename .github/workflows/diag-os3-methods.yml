@@ -32,10 +32,10 @@ jobs:
           unzip -q rom.zip payload.bin -d payload
           python3 -m pip install --quiet protobuf
           gp/bin/Linux/x86_64/payload-extract extract -o images payload/payload.bin
-          mkdir -p /mnt/system
+          sudo mkdir -p /mnt/system
           sudo mount -t erofs -o ro,loop images/system.img /mnt/system
           mkdir -p jars
-          find /mnt/system -name services.jar -exec cp {} jars/ \;
+          sudo find /mnt/system -name services.jar -exec cp {} jars/ \; && sudo chown "$USER" jars/*
           ls -lh jars/
       - name: Decompile and report methods
         run: |
