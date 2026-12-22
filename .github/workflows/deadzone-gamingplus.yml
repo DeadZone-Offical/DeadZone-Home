@@ -62,7 +62,10 @@ jobs:
       DEADZONE_PROJECT: gamingplus
       DEADZONE_VERBOSE: '1'
       DEADZONE_LOG_FILE: ${{ github.workspace }}/build_action.log
+      DEADZONE_DIAGNOSTIC_FILE: ${{ github.workspace }}/build_patch_diagnostics.log
       DEADZONE_STAGE_FILE: ${{ github.workspace }}/build_stage.txt
+      DEADZONE_FAILED_STAGE_FILE: ${{ github.workspace }}/build_stage.txt.failed
+      DEADZONE_SUMMARY_FILE: ${{ github.workspace }}/build_stage.txt.summary
       DEADZONE_PROGRESS_FILE: ${{ github.workspace }}/build_progress.txt
       DEADZONE_RUNTIME_DIR: ${{ github.workspace }}/runtime
 
@@ -228,8 +231,11 @@ jobs:
             "DEADZONE_CALLBACK_URL=$DEADZONE_CALLBACK_URL" \
             "DEADZONE_EVENT_SECRET=${DEADZONE_EVENT_SECRET:-}" \
             "DEADZONE_RUNTIME_DIR=$DEADZONE_RUNTIME_DIR" \
-            "DEADZONE_LOG_FILE=" \
+            "DEADZONE_LOG_FILE=$DEADZONE_LOG_FILE" \
+            "DEADZONE_DIAGNOSTIC_FILE=$DEADZONE_DIAGNOSTIC_FILE" \
             "DEADZONE_STAGE_FILE=$DEADZONE_STAGE_FILE" \
+            "DEADZONE_FAILED_STAGE_FILE=$DEADZONE_FAILED_STAGE_FILE" \
+            "DEADZONE_SUMMARY_FILE=$DEADZONE_SUMMARY_FILE" \
             "DEADZONE_PROGRESS_FILE=$DEADZONE_PROGRESS_FILE" \
             "DEADZONE_VERBOSE=$DEADZONE_VERBOSE" \
             "JAVA_HOME=$JAVA_HOME" "DEADZONE_MANAGED_NOTIFICATIONS=1" \
@@ -237,7 +243,9 @@ jobs:
             | python3 bin/ci/console_filter.py "Build GamingPlus"
           rc=${PIPESTATUS[0]}
           set -e
-          # The console filter already holds the full text in build_action.log.
+          # The console filter writes every line (filtered or not) to
+          # build_action.log; the build itself records the exact failing stage
+          # in $DEADZONE_FAILED_STAGE_FILE. Nothing is replayed to the console.
           exit "$rc"
 
       # ---------------------------------------------------------------- 5
@@ -265,7 +273,7 @@ jobs:
             "DEADZONE_DEVICE_REGISTRY_SHA=$DEADZONE_DEVICE_REGISTRY_SHA" \
             "DEADZONE_REQUEST_ID=$DEADZONE_REQUEST_ID" \
             "DEADZONE_RUNTIME_DIR=$DEADZONE_RUNTIME_DIR" \
-            "DEADZONE_LOG_FILE=" \
+            "DEADZONE_LOG_FILE=$DEADZONE_LOG_FILE" \
             "DEADZONE_STAGE_FILE=$DEADZONE_STAGE_FILE" \
             "DEADZONE_PROGRESS_FILE=$DEADZONE_PROGRESS_FILE" \
             bash packROM.sh 2>&1 | python3 bin/ci/console_filter.py "Pack Super"
@@ -280,7 +288,7 @@ jobs:
             "DEADZONE_DEVICE_REGISTRY_SHA=$DEADZONE_DEVICE_REGISTRY_SHA" \
             "DEADZONE_REQUEST_ID=$DEADZONE_REQUEST_ID" \
             "DEADZONE_RUNTIME_DIR=$DEADZONE_RUNTIME_DIR" \
-            "DEADZONE_LOG_FILE=" \
+            "DEADZONE_LOG_FILE=$DEADZONE_LOG_FILE" \
             "DEADZONE_STAGE_FILE=$DEADZONE_STAGE_FILE" \
             "DEADZONE_PROGRESS_FILE=$DEADZONE_PROGRESS_FILE" \
             "GAMINGPLUS_PACKAGE_ONLY=1" \
@@ -314,11 +322,25 @@ jobs:
           TELEGRAM_CHANNEL_ID: ${{ env.TELEGRAM_DISCUSSION_ID }}
         run: |
           set -uo pipefail
-          python3 bin/ci/build_summary.py result \
-            --status "$([[ "$JOB_STATUS" == success ]] && echo success || { [[ "$JOB_STATUS" == cancelled ]] && echo cancelled || echo failure; })" \
-            --root . --size "${DEADZONE_FILE_SIZE:-}" \
-            --duration "$(( $(date +%s) - $(cat "$DEADZONE_STAGE_FILE.start" 2>/dev/null || date +%s) ))" \
-            --stage "$(cat "$DEADZONE_STAGE_FILE" 2>/dev/null || echo Unknown)" || true
+          # The build prints its own final banner exactly once, from its exit
+          # trap, and records the exact first failing stage in the failed-stage
+          # file. A second banner from this step would contradict it (the
+          # parent stage file still said "Applying System Patches"), so only
+          # print a summary for a run that never reached the build.
+          summary_args=(
+            --root . --size "${DEADZONE_FILE_SIZE:-}"
+            --duration "$(( $(date +%s) - $(cat "$DEADZONE_STAGE_FILE.start" 2>/dev/null || date +%s) ))"
+            --stage "$(cat "$DEADZONE_FAILED_STAGE_FILE" 2>/dev/null || cat "$DEADZONE_STAGE_FILE" 2>/dev/null || echo Unknown)"
+          )
+          if [[ -s "$DEADZONE_FAILED_STAGE_FILE" || -s "$DEADZONE_SUMMARY_FILE" ]]; then
+            : # the build already printed the one final summary
+          elif [[ "$JOB_STATUS" == cancelled ]]; then
+            python3 bin/ci/build_summary.py result --status cancelled "${summary_args[@]}" || true
+          else
+            python3 bin/ci/build_summary.py result \
+              --status "$([[ "$JOB_STATUS" == success ]] && echo success || echo failure)" \
+              "${summary_args[@]}" >/dev/null || true
+          fi
           if [[ "$DEADZONE_REQUEST_ID" != "" ]]; then
             exit 0
           fi
@@ -375,6 +397,7 @@ jobs:
           name: deadzone-diagnostics
           path: |
             ${{ github.workspace }}/build_action.log
+            ${{ github.workspace }}/build_patch_diagnostics.log
             /tmp/deadzone-patch-*.log
           if-no-files-found: ignore
           retention-days: 7
