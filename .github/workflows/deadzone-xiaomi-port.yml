@@ -23,6 +23,18 @@ on:
         description: "Port ROM HTTPS URL"
         required: true
         type: string
+      port_system_mods:
+        description: "Apply optional system mods (yes or no; default yes)"
+        required: false
+        type: choice
+        options: [yes, no]
+        default: yes
+      port_modded_apps:
+        description: "Install eligible modded apps (yes or no; default yes)"
+        required: false
+        type: choice
+        options: [yes, no]
+        default: yes
       builder_name:
         description: "Telegram builder name"
         required: false
@@ -60,6 +72,8 @@ jobs:
       DEADZONE_CONTROLLED_BUILD: "1"
       DEADZONE_STOCK_ROM_URL: ${{ inputs.stock_rom_url }}
       DEADZONE_PORT_ROM_URL: ${{ inputs.port_rom_url }}
+      DEADZONE_PORT_SYSTEM_MODS: ${{ inputs.port_system_mods || 'yes' }}
+      DEADZONE_PORT_MODDED_APPS: ${{ inputs.port_modded_apps || 'yes' }}
       DEADZONE_BUILDER_NAME: ${{ inputs.builder_name }}
       DEADZONE_BUILDER_ID: ${{ inputs.builder_id }}
       DEADZONE_BUILDER_USERNAME: ${{ inputs.builder_username }}
@@ -75,6 +89,8 @@ jobs:
           PORT_ROM_URL: ${{ inputs.port_rom_url }}
           REQUEST_ID: ${{ inputs.request_id }}
           CALLBACK_URL: ${{ inputs.callback_url }}
+          PORT_SYSTEM_MODS: ${{ inputs.port_system_mods || 'yes' }}
+          PORT_MODDED_APPS: ${{ inputs.port_modded_apps || 'yes' }}
         run: |
           import os
           import re
@@ -95,6 +111,10 @@ jobs:
                   or len(value) > 2048
               ):
                   raise SystemExit(f"{name} must be a safe HTTPS URL")
+
+          for name in ("PORT_SYSTEM_MODS", "PORT_MODDED_APPS"):
+              if os.environ[name].strip() not in ("yes", "no"):
+                  raise SystemExit(f"{name} must be yes or no")
 
       - name: "🔐 Validate launcher credentials"
         env:
@@ -295,6 +315,7 @@ jobs:
               DEADZONE_PROJECT DEADZONE_CONTROLLED_BUILD DEADZONE_CENTRAL_CONFIG
               DEADZONE_PRESENTATION_OWNER DEADZONE_SOURCE_REPOSITORY
               DEADZONE_STOCK_ROM_URL DEADZONE_PORT_ROM_URL
+              DEADZONE_PORT_SYSTEM_MODS DEADZONE_PORT_MODDED_APPS
               DEADZONE_BUILDER_NAME DEADZONE_BUILDER_ID DEADZONE_BUILDER_USERNAME
               DEADZONE_DEVICE_REGISTRY DEADZONE_DEVICE_REGISTRY_SHA DEADZONE_GAMINGPLUS_TOOLS
               MEZO_CONTACT_LINK UPDATES_GROUP_LINK CHAT_GROUP_LINK
