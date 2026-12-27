@@ -1,0 +1,35 @@
+name: Port Checkout Preflight
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout Sources
+        run: |
+          set -Eeuo pipefail
+          echo "disk:"; df -h "$GITHUB_WORKSPACE" / /tmp
+          echo "start: $(date -u +%FT%TZ)"
+      - name: Checkout GamingPlus tools (pinned main SHA)
+        uses: actions/checkout@v5
+        with:
+          repository: DeadZone-Offical/DeadZone-Xiaomi-GamingPlus
+          token: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
+          ref: 8ec933b38df436a8664995893dc8e69cbc89fa5f
+          path: port-fastboot-tools
+          lfs: true
+          persist-credentials: false
+      - name: Verify tools
+        run: |
+          set -Eeuo pipefail
+          echo "end: $(date -u +%FT%TZ)"
+          tools="$GITHUB_WORKSPACE/port-fastboot-tools"
+          test -s "$tools/bin/packaging/capture_stock_region.py"
+          for binary in linux/fastboot macos/fastboot windows/fastboot.exe windows/adb.exe windows/AdbWinApi.dll windows/AdbWinUsbApi.dll windows/libwinpthread-1.dll; do
+            test -s "$tools/bin/script2flash/bin/$binary" || { echo "MISSING $binary"; exit 1; }
+          done
+          if grep -rl '^version https://git-lfs.github.com/spec/v1' "$tools" >/dev/null; then echo "UNRESOLVED LFS POINTER"; exit 1; fi
+          echo "ALL TOOLS PRESENT"
