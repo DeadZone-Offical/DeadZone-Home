@@ -116,6 +116,20 @@ jobs:
               previous = json.loads(output.read_text())
           except (OSError, ValueError):
               previous = {}
+          # The modern basename omits HyperOS. Keep a verified label
+          # only for the identical upload. The provider inventory remains
+          # authoritative for file presence, size, timestamp and URL.
+          def identity(item):
+              return tuple(item.get(k) for k in ("project", "codename", "name", "size", "modifiedAt", "url"))
+          previous_os = {}
+          if isinstance(previous, dict) and previous.get("source") == "DeadZonePixelDrain":
+              for old in previous.get("artifacts", []):
+                  if (isinstance(old, dict) and old.get("project") == "GamingPlus"
+                          and isinstance(old.get("os"), str) and re.fullmatch(r"OS[1-4]", old["os"])):
+                      previous_os[identity(old)] = old["os"]
+          for artifact in artifacts:
+              if artifact["project"] == "GamingPlus" and artifact["os"] == "unknown":
+                  artifact["os"] = previous_os.get(identity(artifact), "unknown")
           now = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
           result = {"version": 1, "source": "DeadZonePixelDrain",
                     "generatedAt": previous.get("generatedAt", now) if previous.get("artifacts") == artifacts else now,
