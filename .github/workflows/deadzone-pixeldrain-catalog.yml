@@ -34,6 +34,7 @@ jobs:
           repository: DeadZone-Offical/DeadZone-Offical
           ref: main
           path: catalog-repo
+          fetch-depth: 0
           token: ${{ secrets.DEADZONE_PUBLIC_CATALOG_TOKEN || secrets.GH_TOKEN }}
 
       - name: Index available ROMs from the upload account
@@ -146,11 +147,18 @@ jobs:
           set -Eeuo pipefail
           git add -- catalog/pixeldrain-catalog.json
           git diff --cached --quiet && exit 0
-          git -c user.name="MEZO" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -m "data(dz): sync available ROMs from PixelDrain"
+          # Both providers publish to the same branch. A concurrent update
+          # needs a committer identity during the rebase as well as the commit.
+          git config --local user.name "MEZO"
+          git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "data(dz): sync available ROMs from PixelDrain"
           for attempt in 1 2 3 4; do
             git pull --rebase origin main
-            if git push origin HEAD:main; then exit 0; fi
-            sleep "$((attempt * 3))"
+            if git push origin HEAD:main; then
+              echo "Published PixelDrain catalog"
+              exit 0
+            fi
+            if (( attempt < 4 )); then sleep "$((attempt * 3))"; fi
           done
+          echo "::error::Could not publish PixelDrain catalog after 4 attempts"
           exit 1

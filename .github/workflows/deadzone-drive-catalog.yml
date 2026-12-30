@@ -379,8 +379,18 @@ jobs:
             echo "No ROM changes; public catalog already current"
             exit 0
           fi
-          git -c user.name="MEZO" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -m "data(dz): sync available ROMs from DeadZoneDrive"
-          git pull --rebase origin main
-          git push origin HEAD:main
-          echo "Updated public catalog; no credentials or ROM bytes committed"
+          # Both providers publish to the same branch. A concurrent update
+          # needs a committer identity during the rebase as well as the commit.
+          git config --local user.name "MEZO"
+          git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "data(dz): sync available ROMs from DeadZoneDrive"
+          for attempt in 1 2 3 4; do
+            git pull --rebase origin main
+            if git push origin HEAD:main; then
+              echo "Published DeadZoneDrive catalog"
+              exit 0
+            fi
+            if (( attempt < 4 )); then sleep "$((attempt * 3))"; fi
+          done
+          echo "::error::Could not publish DeadZoneDrive catalog after 4 attempts"
+          exit 1
