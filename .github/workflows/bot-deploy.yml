@@ -204,8 +204,18 @@ jobs:
         working-directory: cloudflare
         run: npm test
 
+      - name: Checkout Home workflow sources for the contract audit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .deadzone-home
+          sparse-checkout: .github/workflows
+          persist-credentials: false
+
       - name: 🛂 Verify Worker production workflow contracts
         working-directory: cloudflare
+        env:
+          DEADZONE_HOME_DIR: ${{ github.workspace }}/.deadzone-home
         run: npm run workflows:audit
 
       - name: 🧮 Resolve upstream commit SHA
