@@ -127,7 +127,7 @@ jobs:
         if: ${{ !inputs.dry_run }}
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
+          GH_TOKEN: ${{ secrets.PORT_WRITE_TOKEN || secrets.GH_TOKEN || secrets.DEADZONE_PRIVATE_READ_TOKEN }}
         run: |
           set -Eeuo pipefail
           rm -rf publish
