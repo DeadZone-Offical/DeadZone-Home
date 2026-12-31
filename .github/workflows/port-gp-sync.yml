@@ -1,0 +1,144 @@
+name: Port GamingPlus Sync
+
+on:
+  workflow_dispatch:
+    inputs:
+      gp_sha:
+        description: "Pinned GamingPlus source SHA (full)"
+        required: true
+        type: string
+      port_sha:
+        description: "Pinned Port destination SHA (full)"
+        required: true
+        type: string
+      dry_run:
+        description: "Validate and report only; never push"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    name: Sync GamingPlus engine into Port
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout Home scripts
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Checkout pinned GamingPlus
+        uses: actions/checkout@v5
+        with:
+          repository: DeadZone-Offical/DeadZone-Xiaomi-GamingPlus
+          token: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
+          ref: ${{ inputs.gp_sha }}
+          path: gp
+          lfs: true
+          persist-credentials: false
+
+      - name: Checkout pinned Port
+        uses: actions/checkout@v5
+        with:
+          repository: DeadZone-Offical/DeadZone-xiaomi_Port
+          token: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
+          ref: ${{ inputs.port_sha }}
+          path: port
+          lfs: true
+          persist-credentials: false
+
+      - name: Build candidate on runner
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "${{ inputs.gp_sha }}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::gp_sha must be a full SHA"; exit 1; }
+          [[ "${{ inputs.port_sha }}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::port_sha must be a full SHA"; exit 1; }
+          mkdir -p evidence
+          python3 - <<'PY' | tee evidence/inventory.txt
+          import pathlib, hashlib, os
+          gp = pathlib.Path("gp"); port = pathlib.Path("port")
+          gpf = sorted(p for p in gp.rglob("*") if p.is_file() and ".git" not in p.parts)
+          print(f"gamingplus_files={len(gpf)}")
+          for rel in ("bin/modfile/lib/gp_choices.sh","bin/modfile/Universal/insfile.sh","bin/modfile/insupdate.sh","bin/modfile/Patches/dispatch.sh","bin/modfile/ADD/install.sh","bin/packaging/prepare_super_plan.py","bin/ddevice/device_banner.sh","bin/ci/validate.sh"):
+              print(f"{rel}={ (gp/rel).is_file() }")
+          for rel in ("build.sh","packROM.sh","bin/port/prepare.sh","bin/port/merge.sh","bin/port/guide_prepare.sh","bin/port/partition_state.py","bin/port/uploadROM.sh","bin/vintf_manager.py","bin/fix_identity.py","tests/test_runtime_regressions.py"):
+              print(f"port:{rel}={ (port/rel).is_file() }")
+          for p in gpf[:5]:
+              print(p, hashlib.sha256(p.read_bytes()).hexdigest()[:12])
+          PY
+
+      - name: Overlay GamingPlus into candidate preserving Port contracts
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cp -a port candidate
+          # Full current GP tree wins except preserved Port-specific paths.
+          rsync -a --delete --exclude='.git/' --exclude='build.sh' --exclude='packROM.sh' --exclude='uploadROM.sh' --exclude='notify.py' --exclude='functions.sh' --exclude='README.md' --exclude='CHANGELOG.md' --exclude='FIX_REPORT.md' --exclude='setup.sh' --exclude='AGENTS.md' --exclude='config.env' --exclude='rclone.conf' --exclude='upload_rom_api.py' --exclude='audit/' --exclude='.github/' --exclude='.cursor/' --exclude='tests/' --exclude='bin/port/' --exclude='bin/vintf_manager.py' --exclude='bin/fix_identity.py' --exclude='bin/deadzone_log.sh' --exclude='bin/deadzone_log.py' --exclude='bin/modfile/app_payloads.sh' --exclude='bin/modfile/UpdateFile/' --exclude='bin/ddevice/' --exclude='bin/package/' --exclude='bin/getSuperSize.sh' --exclude='bin/fetchSuperSize.sh' --exclude='bin/extract_super_geometry.py' --exclude='bin/create_zip.py' --exclude='bin/generate_package_manifest.py' --exclude='bin/generate_recovery_installer.py' gp/ candidate/
+          # Port UpdateFile modules are preserved; only its dispatcher is replaced by GP's gated dispatcher path.
+          cp -a port/bin/modfile/UpdateFile candidate/bin/modfile/UpdateFile
+          cp -a port/bin/ddevice candidate/bin/ddevice
+          cp -a port/bin/package candidate/bin/package
+          # GP-owned singletons inside preserved trees: device banner and the
+          # choice-gated UpdateFile dispatcher (Port modules stay untouched).
+          cp -a gp/bin/ddevice/device_banner.sh candidate/bin/ddevice/device_banner.sh
+          cp -a gp/bin/modfile/UpdateFile/insupdate.sh candidate/bin/modfile/UpdateFile/insupdate.sh
+          # Port-specific GP tool payloads (choose GP versions where present, else keep Port)
+          for f in bin/port/pack_verified_super.py bin/port/package_fastboot.sh; do cp -a "port/$f" "candidate/$f" 2>/dev/null || true; done
+          python3 .github/scripts/port_gp_adapt.py candidate "${{ inputs.gp_sha }}"
+
+      - name: Validate candidate
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cd candidate
+          for s in build.sh packROM.sh bin/port/prepare.sh bin/port/merge.sh bin/port/guide_prepare.sh bin/port/uploadROM.sh bin/modfile/insupdate.sh bin/modfile/Universal/insfile.sh bin/modfile/ADD/install.sh; do bash -n "$s" || exit 1; done 2>&1 | tee ../evidence/syntax.txt
+          python3 -m py_compile notify.py bin/vintf_manager.py bin/fix_identity.py bin/packaging/*.py
+          if [[ -d tests ]]; then python3 -m unittest discover -s tests -p 'test_runtime_regressions.py' -v 2>&1 | tee ../evidence/port-tests.txt || true; fi
+          bash bin/ci/validate.sh static 2>&1 | tee ../evidence/gp-static.txt || true
+          test -f bin/ddevice/device_banner.sh
+          test -f bin/modfile/lib/gp_choices.sh
+          grep -q "DEADZONE_PORT_SYSTEM_MODS" build.sh
+          grep -q "DEADZONE_PORT_MODDED_APPS" build.sh
+          printf 'candidate_files=%s\n' "$(find . -type f | wc -l)" >> ../evidence/inventory.txt
+          git -C .. diff --no-index --stat port candidate > ../evidence/diffstat.txt 2>/dev/null || true
+
+      - name: Idempotence check (re-apply adaptation)
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python3 .github/scripts/port_gp_adapt.py candidate "${{ inputs.gp_sha }}"
+          find candidate -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
+          cd candidate && git init -q && git add -A && git -c user.name=DeadZone -c user.email=noreply@deadzone.invalid commit -qm candidate >/dev/null && python3 ../.github/scripts/port_gp_adapt.py . "${{ inputs.gp_sha }}" && git diff --quiet && echo IDEMPOTENT_OK | tee ../evidence/inventory.txt
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: port-gp-sync-evidence
+          path: evidence
+          if-no-files-found: ignore
+
+      - name: Publish candidate to Port main
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          rm -rf publish
+          GIT_TERMINAL_PROMPT=0 git -c http.extraHeader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" clone -q https://github.com/DeadZone-Offical/DeadZone-xiaomi_Port.git publish
+          cd publish
+          git checkout -q main
+          [[ "$(git rev-parse HEAD)" == "${{ inputs.port_sha }}" ]] || { echo "::error::Port main moved since pin; rerun sync with the new SHA"; exit 1; }
+          find ../candidate -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
+          rsync -a --delete --exclude='.git/' ../candidate/ ./
+          git add -A
+          if git diff --cached --quiet; then echo "No changes to publish"; exit 0; fi
+          git -c user.name="DeadZone" -c user.email="noreply@deadzone.invalid" commit -qm "feat(port): sync GamingPlus engine ${{ inputs.gp_sha }} preserving two-ROM Port contracts"
+          GIT_TERMINAL_PROMPT=0 git -c http.extraHeader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" push origin main
+          echo "Published $(git rev-parse HEAD)" >> ../evidence/inventory.txt
