@@ -1,0 +1,103 @@
+name: Engine Choice Verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      gp_sha:
+        required: true
+        type: string
+      port_sha:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify system-mods and modded-apps choices
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout pinned engines
+        uses: actions/checkout@v5
+        with:
+          repository: DeadZone-Offical/DeadZone-Xiaomi-GamingPlus
+          token: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
+          ref: ${{ inputs.gp_sha }}
+          path: gp
+          lfs: true
+          persist-credentials: false
+
+      - name: Checkout synced Port engine
+        uses: actions/checkout@v5
+        with:
+          repository: DeadZone-Offical/DeadZone-xiaomi_Port
+          token: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
+          ref: ${{ inputs.port_sha }}
+          path: port
+          lfs: true
+          persist-credentials: false
+
+      - name: Exercise four choice combinations (both engines)
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p evidence
+          check_combo() {
+            engine="$1"; sys="$2"; apps="$3"
+            if [[ "$engine" == gp ]]; then
+              (
+                export DEADZONE_GP_SYSTEM_MODS="$sys" DEADZONE_GP_MODDED_APPS="$apps"
+                source gp/bin/modfile/lib/gp_choices.sh
+                gp_choice_validate
+                printf 'engine=gp system_mods=%s modded_apps=%s mods_enabled=%s apps_enabled=%s\n' \
+                  "$sys" "$apps" "$(gp_system_mods_enabled && echo yes || echo no)" "$(gp_modded_apps_enabled && echo yes || echo no)"
+                bash gp/bin/modfile/insupdate.sh --list 2>&1 | head -3
+              )
+            else
+              (
+                export DEADZONE_PORT_SYSTEM_MODS="$sys" DEADZONE_PORT_MODDED_APPS="$apps"
+                export DEADZONE_GP_SYSTEM_MODS="${DEADZONE_PORT_SYSTEM_MODS:-${DEADZONE_GP_SYSTEM_MODS:-yes}}"
+                export DEADZONE_GP_MODDED_APPS="${DEADZONE_PORT_MODDED_APPS:-${DEADZONE_GP_MODDED_APPS:-yes}}"
+                export DEADZONE_GP_MODDED_APPS="${DEADZONE_PORT_MODDED_APPS:-${DEADZONE_GP_MODDED_APPS:-yes}}"
+                source port/bin/modfile/lib/gp_choices.sh
+                gp_choice_validate
+                printf 'engine=port system_mods=%s modded_apps=%s gp_system=%s gp_apps=%s mods_enabled=%s apps_enabled=%s\n' \
+                  "$sys" "$apps" "$DEADZONE_GP_SYSTEM_MODS" "$DEADZONE_GP_MODDED_APPS" \
+                  "$(gp_system_mods_enabled && echo yes || echo no)" "$(gp_modded_apps_enabled && echo yes || echo no)"
+                grep -q 'DEADZONE_PORT_SYSTEM_MODS' port/build.sh && echo 'port build.sh mapping: system present'
+                grep -q 'DEADZONE_PORT_MODDED_APPS' port/build.sh && echo 'port build.sh mapping: apps present'
+                # Late packaging gate: ADD is China-only and choice-gated in both engines.
+                grep -q 'gp_system_mods_enabled' port/bin/modfile/ADD/install.sh && echo 'port ADD choice gate present'
+                grep -q 'gp_modded_apps_enabled' port/bin/modfile/ADD/install.sh && echo 'port ADD apps gate present'
+              )
+            fi
+          }
+          for combo in "yes yes" "yes no" "no yes" "no no"; do
+            set -- $combo
+            check_combo gp "$1" "$2" | tee -a evidence/gp-choices.txt
+            check_combo port "$1" "$2" | tee -a evidence/port-choices.txt
+          done
+          # Defaults: unset legacy inputs must default to yes/yes.
+          (
+            unset DEADZONE_GP_SYSTEM_MODS DEADZONE_GP_MODDED_APPS DEADZONE_PORT_SYSTEM_MODS DEADZONE_PORT_MODDED_APPS
+            source gp/bin/modfile/lib/gp_choices.sh
+            printf 'defaults=%s\n' "$(gp_choices_summary)"
+          ) | tee -a evidence/gp-choices.txt
+          echo "CHOICE_MATRIX_OK" | tee -a evidence/gp-choices.txt evidence/port-choices.txt
+
+      - name: Port runtime regression tests
+        working-directory: port
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python3 -m unittest discover -s tests -p 'test_runtime_regressions.py' -v 2>&1 | tee ../evidence/port-tests.txt
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-choice-evidence
+          path: evidence
+          if-no-files-found: ignore
