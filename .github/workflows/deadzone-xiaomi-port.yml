@@ -15,17 +15,13 @@ run-name: 🔂 DeadZone-Xiaomi-Port · ${{ inputs.request_id }} · ${{ inputs.bu
         description: Apply optional system mods (yes or no; default yes)
         required: false
         type: choice
-        options:
-        - "yes"
-        - "no"
+        options: ["yes", "no"]
         default: "yes"
       port_modded_apps:
         description: Install eligible modded apps (yes or no; default yes)
         required: false
         type: choice
-        options:
-        - "yes"
-        - "no"
+        options: ["yes", "no"]
         default: "yes"
       builder_name:
         description: Telegram builder name
