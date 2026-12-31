@@ -16,17 +16,17 @@ run-name: 🔂 DeadZone-Xiaomi-Port · ${{ inputs.request_id }} · ${{ inputs.bu
         required: false
         type: choice
         options:
-        - 'yes'
-        - 'no'
-        default: 'yes'
+        - "yes"
+        - "no"
+        default: "yes"
       port_modded_apps:
         description: Install eligible modded apps (yes or no; default yes)
         required: false
         type: choice
         options:
-        - 'yes'
-        - 'no'
-        default: 'yes'
+        - "yes"
+        - "no"
+        default: "yes"
       builder_name:
         description: Telegram builder name
         required: false
@@ -172,7 +172,7 @@ jobs:
         auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${DEADZONE_PRIVATE_READ_TOKEN}" | base64 -w0)"
         rm -rf toolbuild port-device-registry
         GIT_TERMINAL_PROMPT=0 git -c http.extraHeader="$auth_header" clone -q --depth 1 https://github.com/DeadZone-Offical/DeadZone-xiaomi_Port.git toolbuild
-(git -C toolbuild lfs pull -q 2>/dev/null || true)
+        (git -C toolbuild lfs pull -q 2>/dev/null || true)
         GIT_TERMINAL_PROMPT=0 git -c http.extraHeader="$auth_header" clone -q --depth 1 https://github.com/DeadZone-Offical/DeadZone-Devices.git port-device-registry
         registry="$GITHUB_WORKSPACE/port-device-registry"
         tools="$GITHUB_WORKSPACE/toolbuild"
