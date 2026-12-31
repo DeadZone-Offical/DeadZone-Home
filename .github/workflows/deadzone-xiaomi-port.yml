@@ -1,75 +1,65 @@
-# DeadZone-Home Port (Xiaomi)
-#
-# Independent Telegram-dispatch workflow for the Xiaomi Port engine.
-# This file is invoked directly by `DeadZone-Offical/DeadZone-Bot` via
-# `workflow_dispatch` whenever a user picks "DeadZone-Xiaomi-Port".
-# Each dispatch creates its own GitHub Actions run; this project is NOT
-# routed through any generic dispatcher.
-
 name: DeadZone-Xiaomi-Port
-
-run-name: "🔂 DeadZone-Xiaomi-Port · ${{ inputs.request_id }} · ${{ inputs.builder_name || github.actor }}"
-
-# No concurrency group: preserve independent builds and queued requests.
-
-on:
+run-name: 🔂 DeadZone-Xiaomi-Port · ${{ inputs.request_id }} · ${{ inputs.builder_name || github.actor }}
+'on':
   workflow_dispatch:
     inputs:
       stock_rom_url:
-        description: "Stock ROM HTTPS URL"
+        description: Stock ROM HTTPS URL
         required: true
         type: string
       port_rom_url:
-        description: "Port ROM HTTPS URL"
+        description: Port ROM HTTPS URL
         required: true
         type: string
       port_system_mods:
-        description: "Apply optional system mods (yes or no; default yes)"
+        description: Apply optional system mods (yes or no; default yes)
         required: false
         type: choice
-        options: ["yes", "no"]
-        default: "yes"
+        options:
+        - 'yes'
+        - 'no'
+        default: 'yes'
       port_modded_apps:
-        description: "Install eligible modded apps (yes or no; default yes)"
+        description: Install eligible modded apps (yes or no; default yes)
         required: false
         type: choice
-        options: ["yes", "no"]
-        default: "yes"
+        options:
+        - 'yes'
+        - 'no'
+        default: 'yes'
       builder_name:
-        description: "Telegram builder name"
+        description: Telegram builder name
         required: false
         type: string
       builder_id:
-        description: "Telegram builder ID"
+        description: Telegram builder ID
         required: true
         type: string
       builder_username:
-        description: "🔗 Telegram username (without leading @)"
+        description: 🔗 Telegram username (without leading @)
         required: false
         type: string
       request_id:
-        description: "DeadZone Port build request ID"
+        description: DeadZone Port build request ID
         required: true
         type: string
       callback_url:
-        description: "Signed DeadZone build-event endpoint"
+        description: Signed DeadZone build-event endpoint
         required: true
         type: string
-
 permissions:
   contents: read
-  actions: read # Read this run's step timings for the public summary
-
+  actions: read
 jobs:
   build:
-    name: "🔂 Build DeadZone Xiaomi Port"
+    name: 🔂 Build DeadZone Xiaomi Port
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
       DEADZONE_REQUEST_ID: ${{ inputs.request_id }}
       DEADZONE_CALLBACK_URL: ${{ inputs.callback_url }}
       DEADZONE_PROJECT: port_xiaomi
-      DEADZONE_CONTROLLED_BUILD: "1"
+      DEADZONE_CONTROLLED_BUILD: '1'
       DEADZONE_STOCK_ROM_URL: ${{ inputs.stock_rom_url }}
       DEADZONE_PORT_ROM_URL: ${{ inputs.port_rom_url }}
       DEADZONE_PORT_SYSTEM_MODS: ${{ inputs.port_system_mods || 'yes' }}
@@ -78,536 +68,414 @@ jobs:
       DEADZONE_BUILDER_ID: ${{ inputs.builder_id }}
       DEADZONE_BUILDER_USERNAME: ${{ inputs.builder_username }}
       DEADZONE_SOURCE_REPOSITORY: ${{ github.repository }}
-      DEADZONE_ENABLE_SECONDARY_MIRRORS: "0"
-
+      DEADZONE_ENABLE_SECONDARY_MIRRORS: '0'
     steps:
-      - name: "🔐 Validate Port request"
-        id: request
-        shell: python
-        env:
-          STOCK_ROM_URL: ${{ inputs.stock_rom_url }}
-          PORT_ROM_URL: ${{ inputs.port_rom_url }}
-          REQUEST_ID: ${{ inputs.request_id }}
-          CALLBACK_URL: ${{ inputs.callback_url }}
-          PORT_SYSTEM_MODS: ${{ inputs.port_system_mods || 'yes' }}
-          PORT_MODDED_APPS: ${{ inputs.port_modded_apps || 'yes' }}
-        run: |
-          import os
-          import re
-          from urllib.parse import urlparse
+    - name: 🔐 Validate Port request
+      id: request
+      shell: python
+      env:
+        STOCK_ROM_URL: ${{ inputs.stock_rom_url }}
+        PORT_ROM_URL: ${{ inputs.port_rom_url }}
+        REQUEST_ID: ${{ inputs.request_id }}
+        CALLBACK_URL: ${{ inputs.callback_url }}
+        PORT_SYSTEM_MODS: ${{ inputs.port_system_mods || 'yes' }}
+        PORT_MODDED_APPS: ${{ inputs.port_modded_apps || 'yes' }}
+      run: |
+        import os
+        import re
+        from urllib.parse import urlparse
 
-          request_id = os.environ["REQUEST_ID"].strip()
-          if not re.fullmatch(r"port_xiaomi_[A-Za-z0-9]{8,80}", request_id):
-              raise SystemExit("Invalid DeadZone Port request ID")
+        request_id = os.environ["REQUEST_ID"].strip()
+        if not re.fullmatch(r"port_xiaomi_[A-Za-z0-9]{8,80}", request_id):
+            raise SystemExit("Invalid DeadZone Port request ID")
 
-          for name in ("STOCK_ROM_URL", "PORT_ROM_URL", "CALLBACK_URL"):
-              value = os.environ[name].strip()
-              parsed = urlparse(value)
-              if (
-                  parsed.scheme != "https"
-                  or not parsed.hostname
-                  or parsed.username
-                  or parsed.password
-                  or len(value) > 2048
-              ):
-                  raise SystemExit(f"{name} must be a safe HTTPS URL")
+        for name in ("STOCK_ROM_URL", "PORT_ROM_URL", "CALLBACK_URL"):
+            value = os.environ[name].strip()
+            parsed = urlparse(value)
+            if (
+                parsed.scheme != "https"
+                or not parsed.hostname
+                or parsed.username
+                or parsed.password
+                or len(value) > 2048
+            ):
+                raise SystemExit(f"{name} must be a safe HTTPS URL")
 
-          for name in ("PORT_SYSTEM_MODS", "PORT_MODDED_APPS"):
-              if os.environ[name].strip() not in ("yes", "no"):
-                  raise SystemExit(f"{name} must be yes or no")
-
-      - name: "🔐 Validate launcher credentials"
-        env:
-          DEADZONE_PRIVATE_READ_TOKEN: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [[ -z "${DEADZONE_PRIVATE_READ_TOKEN:-}" ]]; then
-            echo "::error::Missing required launcher secret: DEADZONE_PRIVATE_READ_TOKEN. Provision a fine-grained PAT with Contents: Read-only on the private engine repos and add it as the DEADZONE_PRIVATE_READ_TOKEN Actions secret on DeadZone-Offical/DeadZone-Home." >&2
-            exit 1
-          fi
-
-      - name: "📥 Checkout DeadZone launcher"
-        uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-          fetch-depth: 1
-
-      - name: Check PixelDrain configuration
-        env:
-          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
-        run: |
-          if [[ -z "$PIXELDRAIN_API_KEY" ]]; then
-            mkdir -p toolbuild
-            echo '[ERROR] Missing PIXELDRAIN_API_KEY Actions secret' > toolbuild/build_action.log
-            echo '::error::Missing PIXELDRAIN_API_KEY Actions secret'
-            exit 1
-          fi
-
-      - name: "🔐 Load DeadZone central runtime"
-        uses: actions/checkout@v5
-        with:
-          repository: DeadZone-Offical/DeadZone-File
-          token: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
-          ref: main
-          path: runtime
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: "🔑 Import Port runtime"
-        id: central
-        shell: bash
-        env:
-          DEADZONE_PRIVATE_READ_TOKEN: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
-          DEADZONE_SKIP_DRIVE_CONFIG: "1"
-        run: bash runtime/load-build.sh port_xiaomi
-
-      - name: "🛡️ Validate Port engine runtime"
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          for runtime_file in build_stage.py report_build_event.py; do
-            [[ -s "runtime/${runtime_file}" ]] || {
-              echo "::error::Central runtime file is missing or empty: ${runtime_file}"
-              exit 1
-            }
-          done
-          required=(
-            DEADZONE_ENGINE_REPOSITORY
-            BUILD_PROGRESS_SECRET
-          )
-          for variable_name in "${required[@]}"; do
-            [[ -n "${!variable_name:-}" ]] || {
-              echo "::error::Missing runtime value: $variable_name"
-              exit 1
-            }
-          done
-          [[ "$DEADZONE_ENGINE_REPOSITORY" == "DeadZone-Offical/DeadZone-xiaomi_Port" ]] || {
-            echo "::error::Unexpected Port engine: $DEADZONE_ENGINE_REPOSITORY"
+        for name in ("PORT_SYSTEM_MODS", "PORT_MODDED_APPS"):
+            if os.environ[name].strip() not in ("yes", "no"):
+                raise SystemExit(f"{name} must be yes or no")
+    - name: 📥 Checkout DeadZone launcher
+      uses: actions/checkout@v5
+      with:
+        persist-credentials: false
+        fetch-depth: 1
+    - name: Prepare runtime, engine and registry
+      env:
+        DEADZONE_PRIVATE_READ_TOKEN: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
+        PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
+      run: |
+        set -Eeuo pipefail
+        if [[ -z "${DEADZONE_PRIVATE_READ_TOKEN:-}" ]]; then
+          echo "::error::Missing required launcher secret: DEADZONE_PRIVATE_READ_TOKEN. Provision a fine-grained PAT with Contents: Read-only on the private engine repos and add it as the DEADZONE_PRIVATE_READ_TOKEN Actions secret on DeadZone-Offical/DeadZone-Home." >&2
+          exit 1
+        fi
+        if [[ -z "$PIXELDRAIN_API_KEY" ]]; then
+          mkdir -p toolbuild
+          echo '[ERROR] Missing PIXELDRAIN_API_KEY Actions secret' > toolbuild/build_action.log
+          echo '::error::Missing PIXELDRAIN_API_KEY Actions secret'
+          exit 1
+        fi
+        # Disk: reclaim toolchains this build never uses before any clone/download.
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android 2>/dev/null || true
+        sudo apt-get purge -y azure-cli "ghc*" "zulu*" "hhvm*" "llvm*" firefox "google*" "dotnet*" powershell "mysql*" "php*" >/dev/null 2>&1 || true
+        sudo apt-get clean
+        docker image prune --all --force >/dev/null 2>&1 || true
+        # Central runtime (DeadZone-File) cloned in-step; load-build writes the
+        # single-line values to a temp GITHUB_ENV, which is also forwarded to the
+        # real GITHUB_ENV for later steps and sourced here for the checks below.
+        rm -rf runtime
+        GIT_TERMINAL_PROMPT=0 git -c http.extraHeader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${DEADZONE_PRIVATE_READ_TOKEN}" | base64 -w0)" clone -q --depth 1 https://github.com/DeadZone-Offical/DeadZone-File.git runtime
+        load_env="$(mktemp)"
+        GITHUB_ENV="$load_env" DEADZONE_SKIP_DRIVE_CONFIG=1 bash runtime/load-build.sh port_xiaomi
+        cat "$load_env" >> "$GITHUB_ENV"
+        # Extract only the two single-line values this step needs (never source the
+        # GITHUB_ENV file: multiline entries use a delimiter format, not shell).
+        DEADZONE_ENGINE_REPOSITORY="$(grep '^DEADZONE_ENGINE_REPOSITORY=' "$load_env" | head -n 1 | cut -d= -f2- || true)"
+        BUILD_PROGRESS_SECRET="$(grep '^BUILD_PROGRESS_SECRET=' "$load_env" | head -n 1 | cut -d= -f2- || true)"
+        export DEADZONE_ENGINE_REPOSITORY BUILD_PROGRESS_SECRET
+        rm -f "$load_env"
+        for runtime_file in build_stage.py report_build_event.py; do
+          [[ -s "runtime/${runtime_file}" ]] || {
+            echo "::error::Central runtime file is missing or empty: ${runtime_file}"
             exit 1
           }
-          echo "::add-mask::$BUILD_PROGRESS_SECRET"
-          echo "DEADZONE_EVENT_SECRET=$BUILD_PROGRESS_SECRET" >> "$GITHUB_ENV"
-
-      - name: "💾 Maximize build space"
-        uses: easimon/maximize-build-space@fc881a613ad2a34aca9c9624518214ebc21dfc0c
-        with:
-          build-mount-path: ${{ github.workspace }}/toolbuild
-          swap-size-mb: 1024
-          root-reserve-mb: 512
-          remove-dotnet: "true"
-          remove-android: "true"
-          remove-haskell: "true"
-
-      - name: "📥 Checkout private Port engine"
-        uses: actions/checkout@v5
-        with:
-          repository: ${{ steps.central.outputs.engine_repository }}
-          token: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
-          ref: main
-          path: toolbuild
-          fetch-depth: 1
-          lfs: true
-          persist-credentials: false
-
-      - name: Checkout verified device profiles
-        uses: actions/checkout@v5
-        with:
-          repository: DeadZone-Offical/DeadZone-Devices
-          token: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
-          ref: main
-          path: port-device-registry
-          persist-credentials: false
-
-      - name: Checkout shared GamingPlus Fastboot tools
-        uses: actions/checkout@v5
-        with:
-          repository: DeadZone-Offical/DeadZone-Xiaomi-GamingPlus
-          token: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
-          ref: baccf2d18ceac5f6aa6fd23d8fa1e30284e07951
-          path: port-fastboot-tools
-          lfs: true
-          persist-credentials: false
-
-      - name: Configure verified Port packaging
-        shell: bash
-        run: |
+        done
+        required=(
+          DEADZONE_ENGINE_REPOSITORY
+          BUILD_PROGRESS_SECRET
+        )
+        for variable_name in "${required[@]}"; do
+          [[ -n "${!variable_name:-}" ]] || {
+            echo "::error::Missing runtime value: $variable_name"
+            exit 1
+          }
+        done
+        [[ "$DEADZONE_ENGINE_REPOSITORY" == "DeadZone-Offical/DeadZone-xiaomi_Port" ]] || {
+          echo "::error::Unexpected Port engine: $DEADZONE_ENGINE_REPOSITORY"
+          exit 1
+        }
+        echo "::add-mask::$BUILD_PROGRESS_SECRET"
+        echo "DEADZONE_EVENT_SECRET=$BUILD_PROGRESS_SECRET" >> "$GITHUB_ENV"
+        # Port engine (synced GamingPlus tree) and verified device registry.
+        # The synced engine carries its own Fastboot tools, so no separate
+        # GamingPlus tools checkout is needed during Port builds.
+        auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${DEADZONE_PRIVATE_READ_TOKEN}" | base64 -w0)"
+        rm -rf toolbuild port-device-registry
+        GIT_TERMINAL_PROMPT=0 git -c http.extraHeader="$auth_header" clone -q --depth 1 https://github.com/DeadZone-Offical/DeadZone-xiaomi_Port.git toolbuild
+        GIT_TERMINAL_PROMPT=0 git -c http.extraHeader="$auth_header" clone -q --depth 1 https://github.com/DeadZone-Offical/DeadZone-Devices.git port-device-registry
+        registry="$GITHUB_WORKSPACE/port-device-registry"
+        tools="$GITHUB_WORKSPACE/toolbuild"
+        test -n "$(find "$registry" -mindepth 3 -maxdepth 3 -type f -name flash.json -print -quit)"
+        for binary in linux/fastboot macos/fastboot windows/fastboot.exe windows/adb.exe windows/AdbWinApi.dll windows/AdbWinUsbApi.dll windows/libwinpthread-1.dll; do
+          test -s "$tools/bin/script2flash/bin/$binary"
+        done
+        {
+          printf 'DEADZONE_DEVICE_REGISTRY=%s\n' "$registry"
+          printf 'DEADZONE_DEVICE_REGISTRY_SHA=%s\n' "$(git -C "$registry" rev-parse HEAD)"
+          printf 'DEADZONE_GAMINGPLUS_TOOLS=%s\n' "$tools"
+        } >> "$GITHUB_ENV"
+    - name: 🧰 Install Port dependencies & test engine
+      id: deps
+      working-directory: toolbuild
+      run: |
+        set -Eeuo pipefail
+        sudo timedatectl set-timezone Africa/Cairo 2>/dev/null || true
+        # Java 17 toolchain (as in the GamingPlus workflow), pinned for later steps.
+        if [[ ! -x /usr/lib/jvm/java-17-openjdk-amd64/bin/java ]]; then
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends openjdk-17-jdk-headless
+        fi
+        java_home="$(dirname -- "$(dirname -- "$(readlink -f /usr/lib/jvm/java-17-openjdk-amd64/bin/java)")")"
+        printf 'JAVA_HOME=%s\n' "$java_home" >> "$GITHUB_ENV"
+        printf '%s\n' "$java_home/bin" >> "$GITHUB_PATH"
+        export JAVA_HOME="$java_home"
+        export PATH="$java_home/bin:$PATH"
+        sudo bash -Ee -o pipefail setup.sh
+        sudo chmod 777 -R . 2>/dev/null || true
+        for script in build.sh packROM.sh bin/port/uploadROM.sh bin/package/patchpackage.sh bin/package/RefreshRate/1hz.sh; do
+          bash -n "$script"
+        done
+        python3 -m unittest discover -s tests -p test_runtime_regressions.py
+    - name: Prepare privileged Port runtime
+      shell: bash
+      run: |
+        set -Eeuo pipefail
+        umask 077
+        cat > "$RUNNER_TEMP/port-root-env.sh" <<'PORT_ROOT_ENV'
+        #!/usr/bin/env bash
+        # sudo -E is ignored by sudo-rs on current hosted runners.
+        # Forward only the Port build contract; never dump or forward the whole environment.
+        set -Eeuo pipefail
+        (( $# > 0 )) || { echo "Usage: port-root-env.sh command [args...]" >&2; exit 2; }
+        names=(
+            PATH JAVA_HOME JAVA_HOME_17_X64
+            GITHUB_ENV GITHUB_WORKSPACE GITHUB_REPOSITORY GITHUB_SERVER_URL
+            GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_ACTIONS CI RUNNER_TEMP
+            PORT_PACKAGE_ONLY
+            DEADZONE_REQUEST_ID DEADZONE_CALLBACK_URL DEADZONE_EVENT_SECRET
+            DEADZONE_PROJECT DEADZONE_CONTROLLED_BUILD DEADZONE_CENTRAL_CONFIG
+            DEADZONE_PRESENTATION_OWNER DEADZONE_SOURCE_REPOSITORY
+            DEADZONE_STOCK_ROM_URL DEADZONE_PORT_ROM_URL
+            DEADZONE_PORT_SYSTEM_MODS DEADZONE_PORT_MODDED_APPS
+            DEADZONE_BUILDER_NAME DEADZONE_BUILDER_ID DEADZONE_BUILDER_USERNAME
+            DEADZONE_DEVICE_REGISTRY DEADZONE_DEVICE_REGISTRY_SHA DEADZONE_GAMINGPLUS_TOOLS
+            MEZO_CONTACT_LINK UPDATES_GROUP_LINK CHAT_GROUP_LINK
+        )
+        env_args=()
+        for name in "${names[@]}"; do
+            if [[ -v "$name" ]]; then
+                env_args+=("$name=${!name}")
+            fi
+        done
+        exec sudo env "${env_args[@]}" "$@"
+        PORT_ROOT_ENV
+        bash -n "$RUNNER_TEMP/port-root-env.sh"
+    - name: 🔂 Build Stock + Port ROM
+      id: build_rom
+      working-directory: toolbuild
+      env:
+        DEADZONE_EVENT_SECRET: ${{ env.BUILD_PROGRESS_SECRET }}
+      run: |
+        set -Eeuo pipefail
+        # Fail before the expensive build if sudo drops required runtime values.
+        bash "$RUNNER_TEMP/port-root-env.sh" bash -c '
           set -euo pipefail
-          registry="$GITHUB_WORKSPACE/port-device-registry"
-          tools="$GITHUB_WORKSPACE/port-fastboot-tools"
-          test -n "$(find "$registry" -mindepth 3 -maxdepth 3 -type f -name flash.json -print -quit)"
-          for binary in linux/fastboot macos/fastboot windows/fastboot.exe windows/adb.exe windows/AdbWinApi.dll windows/AdbWinUsbApi.dll windows/libwinpthread-1.dll; do
-            test -s "$tools/bin/script2flash/bin/$binary"
+          for name in DEADZONE_REQUEST_ID DEADZONE_CALLBACK_URL DEADZONE_EVENT_SECRET GITHUB_ENV; do
+            [[ -n "${!name:-}" ]] || { echo "::error::Missing privileged Port runtime value: $name"; exit 1; }
           done
-          cp "$GITHUB_WORKSPACE/toolbuild/Version" "$tools/Version"
-          echo "DEADZONE_DEVICE_REGISTRY=$registry" >> "$GITHUB_ENV"
-          echo "DEADZONE_DEVICE_REGISTRY_SHA=$(git -C "$registry" rev-parse HEAD)" >> "$GITHUB_ENV"
-          echo "DEADZONE_GAMINGPLUS_TOOLS=$tools" >> "$GITHUB_ENV"
+          [[ "$DEADZONE_CONTROLLED_BUILD" == 1 && -w "$GITHUB_ENV" ]]
+        '
+        python3 notify.py start "$DEADZONE_SOURCE_REPOSITORY" "$DEADZONE_STOCK_ROM_URL" "port" "$DEADZONE_BUILDER_NAME" "$DEADZONE_BUILDER_ID"
+        python3 "$GITHUB_WORKSPACE/.github/scripts/deadzone_live_reporter.py" checkpoint starting preparing "Preparing build environment" || true
+        python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" starting \
+          --project port_xiaomi \
+          --request-id "$DEADZONE_REQUEST_ID" \
+          --message "Runner allocated, fetching engine sources" || true
+        set -Eeuo pipefail
+        bash "$RUNNER_TEMP/port-root-env.sh" bash build.sh \
+          "$DEADZONE_STOCK_ROM_URL" \
+          "$DEADZONE_PORT_ROM_URL" \
+          "$DEADZONE_SOURCE_REPOSITORY" \
+          port \
+          "$DEADZONE_BUILDER_NAME" \
+          "$DEADZONE_BUILDER_ID" \
+          2>&1 | tee build_action.log | python3 "$GITHUB_WORKSPACE/.github/scripts/deadzone_build_display.py" stream "ROM preparation"
 
-      - name: "Validate Port engine runtime regression tests"
-        working-directory: toolbuild
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          for script in build.sh packROM.sh bin/port/uploadROM.sh bin/package/patchpackage.sh bin/package/RefreshRate/1hz.sh; do
-            bash -n "$script"
-          done
-          python3 -m unittest discover -s tests -p test_runtime_regressions.py
-
-      - name: "📡 Report queued Port build"
-        working-directory: toolbuild
-        env:
-          DEADZONE_EVENT_SECRET: ${{ env.BUILD_PROGRESS_SECRET }}
-        run: |
-          python3 notify.py start "$DEADZONE_SOURCE_REPOSITORY" "$DEADZONE_STOCK_ROM_URL" "port" "$DEADZONE_BUILDER_NAME" "$DEADZONE_BUILDER_ID"
-
-      - name: "📡 Report starting stage to bot"
-        if: success()
-        shell: bash
-        env:
-          DEADZONE_REQUEST_ID: ${{ inputs.request_id }}
-          DEADZONE_CALLBACK_URL: ${{ inputs.callback_url }}
-          DEADZONE_EVENT_SECRET: ${{ env.DEADZONE_EVENT_SECRET }}
-        run: |
-          set -euo pipefail
-          python3 "$GITHUB_WORKSPACE/.github/scripts/deadzone_live_reporter.py" checkpoint starting preparing "Preparing build environment" || true
-          python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" starting \
+        # Dual-identity forwarding (only values the engine emitted).
+        # The engine reports live progress through notify.py; do not replay
+        # completed download/build stages after the engine has already finished.
+        # Port dual identity: the engine writes the sanitized
+        # stock + port device codenames and base ROM versions
+        # into `bin/port/`. We forward each non-empty value as
+        # its own `--stock-*` / `--port-*` flag so the bot's
+        # live panel can render the two framed sub-sections
+        # (Stock info / Port info). Missing files produce
+        # fabricated "Unknown" placeholders if the workflow
+        # would echo them; the empty-array check below ensures
+        # we only forward what the engine actually emitted.
+        stock_args=()
+        port_args=()
+        if [[ -s bin/port/stock_device_f.txt ]]; then
+          stock_device_codename="$(tr '[:lower:]' '[:upper:]' < bin/port/stock_device_f.txt | sed 's/ /_/g' | tr -cd 'A-Za-z0-9._+-')"
+          [[ -n "$stock_device_codename" ]] && stock_args+=(--stock-device-name "$stock_device_codename")
+        fi
+        if [[ -s bin/port/stock_base_rom_code.txt ]]; then
+          stock_rom_version="$(tr -d '\r\n' < bin/port/stock_base_rom_code.txt)"
+          [[ -n "$stock_rom_version" ]] && stock_args+=(--stock-rom-version "$stock_rom_version")
+        fi
+        if [[ -s bin/port/port_device_f.txt ]]; then
+          port_device_codename="$(tr '[:lower:]' '[:upper:]' < bin/port/port_device_f.txt | sed 's/ /_/g' | tr -cd 'A-Za-z0-9._+-')"
+          [[ -n "$port_device_codename" ]] && port_args+=(--port-device-name "$port_device_codename")
+        fi
+        if [[ -s bin/port/port_base_rom_code.txt ]]; then
+          port_rom_version="$(tr -d '\r\n' < bin/port/port_base_rom_code.txt)"
+          [[ -n "$port_rom_version" ]] && port_args+=(--port-rom-version "$port_rom_version")
+        fi
+        if (( ${#stock_args[@]} + ${#port_args[@]} > 0 )); then
+          python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" building_port \
             --project port_xiaomi \
             --request-id "$DEADZONE_REQUEST_ID" \
-            --message "Runner allocated, fetching engine sources" || true
+            --message "Port dual identity captured" \
+            "${stock_args[@]}" "${port_args[@]}" || true
+        fi
+    - name: 📦 Pack Port ROM
+      id: pack_rom
+      working-directory: toolbuild
+      env:
+        DEADZONE_EVENT_SECRET: ${{ env.BUILD_PROGRESS_SECRET }}
+      run: |
+        set -Eeuo pipefail
+        python3 notify.py pack "$DEADZONE_SOURCE_REPOSITORY" "$DEADZONE_STOCK_ROM_URL" "port" "$DEADZONE_BUILDER_NAME" "$DEADZONE_BUILDER_ID"
+        bash "$RUNNER_TEMP/port-root-env.sh" bash packROM.sh 2>&1 | tee -a build_action.log | python3 "$GITHUB_WORKSPACE/.github/scripts/deadzone_build_display.py" stream "Partition & super rebuild"
 
-      - name: "🕒 Set Cairo timezone"
-        run: sudo timedatectl set-timezone Africa/Cairo
-
-      - name: "☕ Prepare Java 17"
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: "🧰 Install Port dependencies"
-        id: deps
-        working-directory: toolbuild
-        run: |
-          set -Eeuo pipefail
-          sudo bash -Ee -o pipefail setup.sh
-
-      - name: "🔧 Give Port tools permission"
-        working-directory: toolbuild
-        run: sudo chmod 777 -R *
-
-      - name: "Prepare privileged Port runtime"
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          umask 077
-          cat > "$RUNNER_TEMP/port-root-env.sh" <<'PORT_ROOT_ENV'
-          #!/usr/bin/env bash
-          # sudo -E is ignored by sudo-rs on current hosted runners.
-          # Forward only the Port build contract; never dump or forward the whole environment.
-          set -Eeuo pipefail
-          (( $# > 0 )) || { echo "Usage: port-root-env.sh command [args...]" >&2; exit 2; }
-          names=(
-              PATH JAVA_HOME JAVA_HOME_17_X64
-              GITHUB_ENV GITHUB_WORKSPACE GITHUB_REPOSITORY GITHUB_SERVER_URL
-              GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_ACTIONS CI RUNNER_TEMP
-              PORT_PACKAGE_ONLY
-              DEADZONE_REQUEST_ID DEADZONE_CALLBACK_URL DEADZONE_EVENT_SECRET
-              DEADZONE_PROJECT DEADZONE_CONTROLLED_BUILD DEADZONE_CENTRAL_CONFIG
-              DEADZONE_PRESENTATION_OWNER DEADZONE_SOURCE_REPOSITORY
-              DEADZONE_STOCK_ROM_URL DEADZONE_PORT_ROM_URL
-              DEADZONE_PORT_SYSTEM_MODS DEADZONE_PORT_MODDED_APPS
-              DEADZONE_BUILDER_NAME DEADZONE_BUILDER_ID DEADZONE_BUILDER_USERNAME
-              DEADZONE_DEVICE_REGISTRY DEADZONE_DEVICE_REGISTRY_SHA DEADZONE_GAMINGPLUS_TOOLS
-              MEZO_CONTACT_LINK UPDATES_GROUP_LINK CHAT_GROUP_LINK
-          )
-          env_args=()
-          for name in "${names[@]}"; do
-              if [[ -v "$name" ]]; then
-                  env_args+=("$name=${!name}")
-              fi
-          done
-          exec sudo env "${env_args[@]}" "$@"
-          PORT_ROOT_ENV
-          bash -n "$RUNNER_TEMP/port-root-env.sh"
-
-      - name: "Validate privileged Port runtime"
-        working-directory: toolbuild
-        run: |
-          set -Eeuo pipefail
-          # Fail before the expensive build if sudo drops required runtime values.
-          bash "$RUNNER_TEMP/port-root-env.sh" bash -c '
-            set -euo pipefail
-            for name in DEADZONE_REQUEST_ID DEADZONE_CALLBACK_URL DEADZONE_EVENT_SECRET GITHUB_ENV; do
-              [[ -n "${!name:-}" ]] || { echo "::error::Missing privileged Port runtime value: $name"; exit 1; }
-            done
-            [[ "$DEADZONE_CONTROLLED_BUILD" == 1 && -w "$GITHUB_ENV" ]]
-          '
-
-      - name: "🔂 Build Stock + Port ROM"
-        id: build_rom
-        working-directory: toolbuild
-        env:
-          DEADZONE_EVENT_SECRET: ${{ env.BUILD_PROGRESS_SECRET }}
-        run: |
-          set -Eeuo pipefail
-          bash "$RUNNER_TEMP/port-root-env.sh" bash build.sh \
-            "$DEADZONE_STOCK_ROM_URL" \
-            "$DEADZONE_PORT_ROM_URL" \
-            "$DEADZONE_SOURCE_REPOSITORY" \
-            port \
-            "$DEADZONE_BUILDER_NAME" \
-            "$DEADZONE_BUILDER_ID" \
-            2>&1 | tee build_action.log | python3 "$GITHUB_WORKSPACE/.github/scripts/deadzone_build_display.py" stream "ROM preparation"
-
-      - name: "📡 Report per-ROM stage progress to bot"
-        if: success()
-        working-directory: toolbuild
-        shell: bash
-        env:
-          DEADZONE_REQUEST_ID: ${{ inputs.request_id }}
-          DEADZONE_CALLBACK_URL: ${{ inputs.callback_url }}
-          DEADZONE_EVENT_SECRET: ${{ env.DEADZONE_EVENT_SECRET }}
-        run: |
-          set -euo pipefail
-          # The engine reports live progress through notify.py; do not replay
-          # completed download/build stages after the engine has already finished.
-          # Port dual identity: the engine writes the sanitized
-          # stock + port device codenames and base ROM versions
-          # into `bin/port/`. We forward each non-empty value as
-          # its own `--stock-*` / `--port-*` flag so the bot's
-          # live panel can render the two framed sub-sections
-          # (Stock info / Port info). Missing files produce
-          # fabricated "Unknown" placeholders if the workflow
-          # would echo them; the empty-array check below ensures
-          # we only forward what the engine actually emitted.
-          stock_args=()
-          port_args=()
-          if [[ -s bin/port/stock_device_f.txt ]]; then
-            stock_device_codename="$(tr '[:lower:]' '[:upper:]' < bin/port/stock_device_f.txt | sed 's/ /_/g' | tr -cd 'A-Za-z0-9._+-')"
-            [[ -n "$stock_device_codename" ]] && stock_args+=(--stock-device-name "$stock_device_codename")
-          fi
-          if [[ -s bin/port/stock_base_rom_code.txt ]]; then
-            stock_rom_version="$(tr -d '\r\n' < bin/port/stock_base_rom_code.txt)"
-            [[ -n "$stock_rom_version" ]] && stock_args+=(--stock-rom-version "$stock_rom_version")
-          fi
-          if [[ -s bin/port/port_device_f.txt ]]; then
-            port_device_codename="$(tr '[:lower:]' '[:upper:]' < bin/port/port_device_f.txt | sed 's/ /_/g' | tr -cd 'A-Za-z0-9._+-')"
-            [[ -n "$port_device_codename" ]] && port_args+=(--port-device-name "$port_device_codename")
-          fi
-          if [[ -s bin/port/port_base_rom_code.txt ]]; then
-            port_rom_version="$(tr -d '\r\n' < bin/port/port_base_rom_code.txt)"
-            [[ -n "$port_rom_version" ]] && port_args+=(--port-rom-version "$port_rom_version")
-          fi
-          if (( ${#stock_args[@]} + ${#port_args[@]} > 0 )); then
-            python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" building_port \
+        python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" packaging \
+          --project port_xiaomi \
+          --request-id "$DEADZONE_REQUEST_ID" \
+          --message "Port Super packed" || true
+    - name: 🗜️ Create Port ROM ZIP
+      working-directory: toolbuild
+      env:
+        PORT_PACKAGE_ONLY: '1'
+      run: |
+        set -Eeuo pipefail
+        bash "$RUNNER_TEMP/port-root-env.sh" bash bin/port/uploadROM.sh 2>&1 | tee -a build_action.log | python3 "$GITHUB_WORKSPACE/.github/scripts/deadzone_build_display.py" stream "ROM packaging"
+        filename="$(tr -d '\r\n' < bin/ddevice/output_zip.txt)"
+        [[ "$filename" =~ ^DeadZone_Port_[A-Za-z0-9._+-]+\.zip$ && -s "out/$filename" ]] || {
+          echo '[ERROR] Missing Port ZIP' | tee -a build_action.log
+          exit 1
+        }
+    - name: Upload ROM to PixelDrain
+      id: upload_rom
+      working-directory: toolbuild
+      timeout-minutes: 70
+      env:
+        PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
+      run: |
+        set -euo pipefail
+        python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" uploading \
+          --project port_xiaomi --request-id "$DEADZONE_REQUEST_ID" \
+          --message "Uploading Port ROM to PixelDrain" || true
+        umask 077
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+        fail() {
+          printf '[ERROR] %s\n' "$1" | tee -a build_action.log
+          echo "::error::$1"
+          exit 1
+        }
+        [[ -n "$PIXELDRAIN_API_KEY" ]] || fail "Missing PIXELDRAIN_API_KEY Actions secret"
+        filename="$(tr -d '\r\n' < bin/ddevice/output_zip.txt)"
+        codename="$(tr -d '\r\n' < build/.port_state/stock/ddevice/device_f.txt | tr '[:upper:]' '[:lower:]')"
+        version="$(tr -d '\r\n' < build/.port_state/port/ddevice/base_rom_code.txt)"
+        [[ "$filename" == "$(basename -- "$filename")" && "$filename" == *.zip && -s "out/$filename" ]] || fail "Missing Port ZIP"
+        [[ "$codename" =~ ^[a-z0-9_-]+$ ]] || fail "Invalid device codename"
+        if [[ "$version" =~ ^(OS[0-9]+)\. ]]; then
+          os_folder="${BASH_REMATCH[1]}"
+        elif [[ "$version" =~ ^[Vv]([0-9]+)\. ]]; then
+          os_folder="MIUI${BASH_REMATCH[1]}"
+        else
+          fail "Cannot derive OS family from ROM version"
+        fi
+        local_size="$(stat -c %s "out/$filename")"
+        local_sha256="$(sha256sum "out/$filename" | awk '{print $1}')"
+        encoded_name="$(jq -nr --arg name "$filename" '$name | @uri')"
+        api="https://pixeldrain.com/api/file"
+        echo "[PixelDrain] Uploading $filename ($local_size bytes)"
+        if ! http_status="$(curl --silent --show-error --connect-timeout 30 --max-time 3600 \
+          --user ":$PIXELDRAIN_API_KEY" --upload-file "out/$filename" \
+          --output "$tmp/upload.json" --write-out '%{http_code}' "$api/$encoded_name")"; then
+          fail "PixelDrain transfer failed before receiving a response"
+        fi
+        if [[ "$http_status" != 201 ]]; then
+          error_code="$(jq -r '.value | strings | select(test("^[a-z0-9_]+$"))' "$tmp/upload.json" 2>/dev/null || true)"
+          fail "PixelDrain rejected upload (HTTP $http_status, ${error_code:-unknown_error})"
+        fi
+        file_id="$(jq -er 'select(.success != false) | .id | strings | select(test("^[A-Za-z0-9_-]{1,128}\\z"))' "$tmp/upload.json" 2>/dev/null)" || file_id=""
+        if [[ -z "$file_id" ]]; then
+          echo "[PixelDrain] HTTP 201 without a usable file ID; checking the upload account"
+          curl --fail --silent --show-error --connect-timeout 15 --max-time 45 \
+            --retry 2 --retry-all-errors --retry-delay 3 \
+            --user ":$PIXELDRAIN_API_KEY" --output "$tmp/files.json" \
+            "https://pixeldrain.com/api/user/files" ||
+            fail "PixelDrain accepted the upload but its account file list could not be read"
+          file_id="$(jq -er --arg name "$filename" --arg hash "$local_sha256" --argjson size "$local_size" '
+            [.files[] | select(.name == $name and .size == $size and .hash_sha256 == $hash and .availability == "")]
+            | sort_by(.date_upload) | reverse
+            | map(.id | strings | select(test("^[A-Za-z0-9_-]{1,128}\\z")))
+            | first // empty
+          ' "$tmp/files.json" 2>/dev/null)" ||
+            fail "PixelDrain accepted the upload but no matching available file was found by name, size and SHA-256"
+          echo "[PixelDrain] Recovered file ID from the account file list"
+        fi
+        curl --fail --silent --show-error --connect-timeout 15 --max-time 30 \
+          --retry 3 --retry-all-errors --retry-delay 5 --output "$tmp/info.json" "$api/$file_id/info" ||
+          fail "PixelDrain file metadata unavailable for $file_id"
+        jq -e --arg name "$filename" --arg hash "$local_sha256" --argjson size "$local_size" \
+          '.success == true and .name == $name and .size == $size and .hash_sha256 == $hash and .availability == ""' "$tmp/info.json" >/dev/null ||
+          fail "PixelDrain file integrity or download availability could not be confirmed for $file_id"
+        result_url="https://pixeldrain.com/u/$file_id"
+        printf 'DEADZONE_PIXELDRAIN_URL=%s\nDEADZONE_RESULT_URL=%s\nDEADZONE_RESULT_NAME=%s\nDEADZONE_FILE_SIZE=%s\nDEADZONE_INTEGRITY_SHA256=%s\n' \
+          "$result_url" "$result_url" "$filename" "$local_size" "$local_sha256" >> "$GITHUB_ENV"
+        echo "[PixelDrain] Verified filename, size and SHA-256"
+        echo "[PixelDrain] Download: $result_url"
+        printf '### Port ROM uploaded\n\n- Device: %s\n- OS: %s\n- Version: %s\n- File: %s\n- Size: %s bytes\n- SHA-256: `%s`\n- [Download ROM](%s)\n' \
+          "$codename" "$os_folder" "$version" "$filename" "$local_size" "$local_sha256" "$result_url" >> "$GITHUB_STEP_SUMMARY"
+    - name: 📡 Report build result
+      id: release
+      if: always()
+      env:
+        JOB_STATUS: ${{ job.status }}
+        DEADZONE_EVENT_SECRET: ${{ env.BUILD_PROGRESS_SECRET }}
+      run: |
+        set -Eeuo pipefail
+        if [[ -z "${DEADZONE_EVENT_SECRET:-}" && -s runtime/build.env ]]; then
+          set -a
+          # shellcheck disable=SC1091
+          source runtime/build.env
+          set +a
+          export DEADZONE_EVENT_SECRET="${BUILD_PROGRESS_SECRET:-}"
+        fi
+        [[ -n "${DEADZONE_EVENT_SECRET:-}" ]] || {
+          echo '::error::Terminal Port event cannot be signed because the central event secret is unavailable.'
+          exit 1
+        }
+        case "${JOB_STATUS:-}" in
+          success)
+            python3 "$GITHUB_WORKSPACE/runtime/report_build_event.py" succeeded \
               --project port_xiaomi \
-              --request-id "$DEADZONE_REQUEST_ID" \
-              --message "Port dual identity captured" \
-              "${stock_args[@]}" "${port_args[@]}" || true
-          fi
-
-      - name: "📦 Pack Port ROM"
-        id: pack_rom
-        working-directory: toolbuild
-        env:
-          DEADZONE_EVENT_SECRET: ${{ env.BUILD_PROGRESS_SECRET }}
-        run: |
-          set -Eeuo pipefail
-          python3 notify.py pack "$DEADZONE_SOURCE_REPOSITORY" "$DEADZONE_STOCK_ROM_URL" "port" "$DEADZONE_BUILDER_NAME" "$DEADZONE_BUILDER_ID"
-          bash "$RUNNER_TEMP/port-root-env.sh" bash packROM.sh 2>&1 | tee -a build_action.log | python3 "$GITHUB_WORKSPACE/.github/scripts/deadzone_build_display.py" stream "Partition & super rebuild"
-
-      - name: "📡 Report packaging completion to bot"
-        if: success()
-        shell: bash
-        env:
-          DEADZONE_REQUEST_ID: ${{ inputs.request_id }}
-          DEADZONE_CALLBACK_URL: ${{ inputs.callback_url }}
-          DEADZONE_EVENT_SECRET: ${{ env.DEADZONE_EVENT_SECRET }}
-        run: |
-          set -euo pipefail
-          python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" packaging \
-            --project port_xiaomi \
-            --request-id "$DEADZONE_REQUEST_ID" \
-            --message "Port Super packed" || true
-
-      - name: "🗜️ Create Port ROM ZIP"
-        working-directory: toolbuild
-        env:
-          PORT_PACKAGE_ONLY: '1'
-        run: |
-          set -Eeuo pipefail
-          bash "$RUNNER_TEMP/port-root-env.sh" bash bin/port/uploadROM.sh 2>&1 | tee -a build_action.log | python3 "$GITHUB_WORKSPACE/.github/scripts/deadzone_build_display.py" stream "ROM packaging"
-          filename="$(tr -d '\r\n' < bin/ddevice/output_zip.txt)"
-          [[ "$filename" =~ ^DeadZone_Port_[A-Za-z0-9._+-]+\.zip$ && -s "out/$filename" ]] || {
-            echo '[ERROR] Missing Port ZIP' | tee -a build_action.log
-            exit 1
-          }
-
-      - name: Upload ROM to PixelDrain
-        id: upload_rom
-        working-directory: toolbuild
-        timeout-minutes: 70
-        env:
-          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
-        run: |
-          set -euo pipefail
-          python3 "$GITHUB_WORKSPACE/runtime/build_stage.py" uploading \
-            --project port_xiaomi --request-id "$DEADZONE_REQUEST_ID" \
-            --message "Uploading Port ROM to PixelDrain" || true
-          umask 077
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          fail() {
-            printf '[ERROR] %s\n' "$1" | tee -a build_action.log
-            echo "::error::$1"
-            exit 1
-          }
-          [[ -n "$PIXELDRAIN_API_KEY" ]] || fail "Missing PIXELDRAIN_API_KEY Actions secret"
-          filename="$(tr -d '\r\n' < bin/ddevice/output_zip.txt)"
-          codename="$(tr -d '\r\n' < build/.port_state/stock/ddevice/device_f.txt | tr '[:upper:]' '[:lower:]')"
-          version="$(tr -d '\r\n' < build/.port_state/port/ddevice/base_rom_code.txt)"
-          [[ "$filename" == "$(basename -- "$filename")" && "$filename" == *.zip && -s "out/$filename" ]] || fail "Missing Port ZIP"
-          [[ "$codename" =~ ^[a-z0-9_-]+$ ]] || fail "Invalid device codename"
-          if [[ "$version" =~ ^(OS[0-9]+)\. ]]; then
-            os_folder="${BASH_REMATCH[1]}"
-          elif [[ "$version" =~ ^[Vv]([0-9]+)\. ]]; then
-            os_folder="MIUI${BASH_REMATCH[1]}"
-          else
-            fail "Cannot derive OS family from ROM version"
-          fi
-          local_size="$(stat -c %s "out/$filename")"
-          local_sha256="$(sha256sum "out/$filename" | awk '{print $1}')"
-          encoded_name="$(jq -nr --arg name "$filename" '$name | @uri')"
-          api="https://pixeldrain.com/api/file"
-          echo "[PixelDrain] Uploading $filename ($local_size bytes)"
-          if ! http_status="$(curl --silent --show-error --connect-timeout 30 --max-time 3600 \
-            --user ":$PIXELDRAIN_API_KEY" --upload-file "out/$filename" \
-            --output "$tmp/upload.json" --write-out '%{http_code}' "$api/$encoded_name")"; then
-            fail "PixelDrain transfer failed before receiving a response"
-          fi
-          if [[ "$http_status" != 201 ]]; then
-            error_code="$(jq -r '.value | strings | select(test("^[a-z0-9_]+$"))' "$tmp/upload.json" 2>/dev/null || true)"
-            fail "PixelDrain rejected upload (HTTP $http_status, ${error_code:-unknown_error})"
-          fi
-          file_id="$(jq -er 'select(.success != false) | .id | strings | select(test("^[A-Za-z0-9_-]{1,128}\\z"))' "$tmp/upload.json" 2>/dev/null)" || file_id=""
-          if [[ -z "$file_id" ]]; then
-            echo "[PixelDrain] HTTP 201 without a usable file ID; checking the upload account"
-            curl --fail --silent --show-error --connect-timeout 15 --max-time 45 \
-              --retry 2 --retry-all-errors --retry-delay 3 \
-              --user ":$PIXELDRAIN_API_KEY" --output "$tmp/files.json" \
-              "https://pixeldrain.com/api/user/files" ||
-              fail "PixelDrain accepted the upload but its account file list could not be read"
-            file_id="$(jq -er --arg name "$filename" --arg hash "$local_sha256" --argjson size "$local_size" '
-              [.files[] | select(.name == $name and .size == $size and .hash_sha256 == $hash and .availability == "")]
-              | sort_by(.date_upload) | reverse
-              | map(.id | strings | select(test("^[A-Za-z0-9_-]{1,128}\\z")))
-              | first // empty
-            ' "$tmp/files.json" 2>/dev/null)" ||
-              fail "PixelDrain accepted the upload but no matching available file was found by name, size and SHA-256"
-            echo "[PixelDrain] Recovered file ID from the account file list"
-          fi
-          curl --fail --silent --show-error --connect-timeout 15 --max-time 30 \
-            --retry 3 --retry-all-errors --retry-delay 5 --output "$tmp/info.json" "$api/$file_id/info" ||
-            fail "PixelDrain file metadata unavailable for $file_id"
-          jq -e --arg name "$filename" --arg hash "$local_sha256" --argjson size "$local_size" \
-            '.success == true and .name == $name and .size == $size and .hash_sha256 == $hash and .availability == ""' "$tmp/info.json" >/dev/null ||
-            fail "PixelDrain file integrity or download availability could not be confirmed for $file_id"
-          result_url="https://pixeldrain.com/u/$file_id"
-          printf 'DEADZONE_PIXELDRAIN_URL=%s\nDEADZONE_RESULT_URL=%s\nDEADZONE_RESULT_NAME=%s\nDEADZONE_FILE_SIZE=%s\nDEADZONE_INTEGRITY_SHA256=%s\n' \
-            "$result_url" "$result_url" "$filename" "$local_size" "$local_sha256" >> "$GITHUB_ENV"
-          echo "[PixelDrain] Verified filename, size and SHA-256"
-          echo "[PixelDrain] Download: $result_url"
-          printf '### Port ROM uploaded\n\n- Device: %s\n- OS: %s\n- Version: %s\n- File: %s\n- Size: %s bytes\n- SHA-256: `%s`\n- [Download ROM](%s)\n' \
-            "$codename" "$os_folder" "$version" "$filename" "$local_size" "$local_sha256" "$result_url" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: "✅ Report successful Port build"
-        id: release
-        if: success()
-        working-directory: toolbuild
-        env:
-          DEADZONE_EVENT_SECRET: ${{ env.BUILD_PROGRESS_SECRET }}
-        run: |
-          set -euo pipefail
-          # Only the central reporter owns the terminal success event, so the
-          # bot receives the final ZIP name, size, checksum and result URL once.
-          python3 "$GITHUB_WORKSPACE/runtime/report_build_event.py" succeeded \
-            --project port_xiaomi \
-            --message "Port build complete." || true
-
-      - name: "❌ Report failed Port build"
-        if: failure()
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          if [[ -z "${DEADZONE_EVENT_SECRET:-}" && -s runtime/build.env ]]; then
-            set -a
-            # shellcheck disable=SC1091
-            source runtime/build.env
-            set +a
-            export DEADZONE_EVENT_SECRET="${BUILD_PROGRESS_SECRET:-}"
-          fi
-          [[ -n "${DEADZONE_EVENT_SECRET:-}" ]] || {
-            echo '::error::Terminal Port event cannot be signed because the central event secret is unavailable.'
-            exit 1
-          }
-          python3 "$GITHUB_WORKSPACE/runtime/report_build_event.py" failed \
-            --project port_xiaomi \
-            --message "Port ROM build failed."
-
-      - name: "⛔ Report cancelled Port build"
-        if: cancelled()
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          if [[ -z "${DEADZONE_EVENT_SECRET:-}" && -s runtime/build.env ]]; then
-            set -a
-            # shellcheck disable=SC1091
-            source runtime/build.env
-            set +a
-            export DEADZONE_EVENT_SECRET="${BUILD_PROGRESS_SECRET:-}"
-          fi
-          [[ -n "${DEADZONE_EVENT_SECRET:-}" ]] || {
-            echo '::error::Terminal Port event cannot be signed because the central event secret is unavailable.'
-            exit 1
-          }
-          python3 "$GITHUB_WORKSPACE/runtime/report_build_event.py" cancelled \
-            --project port_xiaomi \
-            --message "Port ROM build cancelled."
-
-      - name: "🧹 Cleanup Port workspace"
-        if: always()
-        run: |
-          set -Euo pipefail
-          # The build tree is created by sudo'd steps, so the runner user cannot
-          # remove it. A cleanup failure must never mask the real build verdict
-          # (this step previously reported "Permission denied" for tens of
-          # thousands of files and turned every build red), so it escalates
-          # through sudo and then downgrades to a warning.
-          sudo rm -rf toolbuild runtime 2>/dev/null || true
-          if [[ -e toolbuild/rclone.conf ]]; then
-            sudo rm -f toolbuild/rclone.conf 2>/dev/null || true
-          fi
-          if [[ -d toolbuild || -d runtime ]]; then
-            echo "::warning::Port workspace cleanup was incomplete; the runner is ephemeral so no action is required."
-          fi
-
-      - name: "📣 Build summary"
-        if: always()
-        shell: bash
-        env:
-          DZ_SUMMARY_PROJECT: "Port"
-          DZ_JOB_STATUS: ${{ job.status }}
-          DZ_TIMING_TOKEN: ${{ github.token }}
-          DZ_SUMMARY_STAGES: |
-            Request validation|🔐 Validate Port request|${{ steps.request.outcome }}
-            Toolchain preparation|🧰 Install Port dependencies|${{ steps.deps.outcome }}
-            Stock & port preparation|🔂 Build Stock + Port ROM|${{ steps.build_rom.outcome }}
-            Partition & super rebuild|📦 Pack Port ROM|${{ steps.pack_rom.outcome }}
-            ROM packaging & cloud upload|Upload ROM to PixelDrain|${{ steps.upload_rom.outcome }}
-            Release notification|✅ Report successful Port build|${{ steps.release.outcome }}
-        run: |
-          if [[ -f "$GITHUB_WORKSPACE/.github/scripts/deadzone_build_display.py" ]]; then
-            python "$GITHUB_WORKSPACE/.github/scripts/deadzone_build_display.py" summary || echo "::warning::Build summary unavailable."
-          else
-            printf "## DeadZone Build System\n\nBuild status: %s\n" "$DZ_JOB_STATUS" >> "$GITHUB_STEP_SUMMARY"
-          fi
+              --message "Port build complete." || true
+            ;;
+          cancelled)
+            python3 "$GITHUB_WORKSPACE/runtime/report_build_event.py" cancelled \
+              --project port_xiaomi \
+              --message "Port ROM build cancelled."
+            ;;
+          *)
+            python3 "$GITHUB_WORKSPACE/runtime/report_build_event.py" failed \
+              --project port_xiaomi \
+              --message "Port ROM build failed."
+            ;;
+        esac
+    - name: 📣 Build summary
+      if: always()
+      shell: bash
+      env:
+        DZ_SUMMARY_PROJECT: Port
+        DZ_JOB_STATUS: ${{ job.status }}
+        DZ_TIMING_TOKEN: ${{ github.token }}
+        DZ_SUMMARY_STAGES: |
+          Request validation|🔐 Validate Port request|${{ steps.request.outcome }}
+          Toolchain preparation|🧰 Install Port dependencies|${{ steps.deps.outcome }}
+          Stock & port preparation|🔂 Build Stock + Port ROM|${{ steps.build_rom.outcome }}
+          Partition & super rebuild|📦 Pack Port ROM|${{ steps.pack_rom.outcome }}
+          ROM packaging & cloud upload|Upload ROM to PixelDrain|${{ steps.upload_rom.outcome }}
+          Release notification|✅ Report successful Port build|${{ steps.release.outcome }}
+      run: |
+        set -Euo pipefail
+        # The build tree is created by sudo'd steps, so the runner user cannot
+        # remove it. A cleanup failure must never mask the real build verdict
+        # (this step previously reported "Permission denied" for tens of
+        # thousands of files and turned every build red), so it escalates
+        # through sudo and then downgrades to a warning.
+        sudo rm -rf toolbuild runtime 2>/dev/null || true
+        if [[ -e toolbuild/rclone.conf ]]; then
+          sudo rm -f toolbuild/rclone.conf 2>/dev/null || true
+        fi
+        if [[ -d toolbuild || -d runtime ]]; then
+          echo "::warning::Port workspace cleanup was incomplete; the runner is ephemeral so no action is required."
+        fi
+        if [[ -f "$GITHUB_WORKSPACE/.github/scripts/deadzone_build_display.py" ]]; then
+          python "$GITHUB_WORKSPACE/.github/scripts/deadzone_build_display.py" summary || echo "::warning::Build summary unavailable."
+        else
+          printf "## DeadZone Build System\n\nBuild status: %s\n" "$DZ_JOB_STATUS" >> "$GITHUB_STEP_SUMMARY"
+        fi
