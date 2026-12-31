@@ -219,12 +219,33 @@ jobs:
             fi
           fi
           dz_stage "Downloading ROM"
-          # aria2c progress is filtered by the workflow console; the archive is
-          # kept in the workspace and its integrity is checked right after.
+          # Resolve sharing links and pin the output name: aria2 otherwise
+          # saves under the Content-Disposition name, so the URL basename
+          # may not exist afterwards (run 52887917272). Bounded retries here;
+          # the signature/preflight check below is the validity authority, so
+          # a ZIP warning never discards a valid archive and HTML/corrupt
+          # transfers are reported distinctly.
+          download_url="$(python3 bin/packaging/deadzone_source_preflight.py --provider-download-url "$url" 2>/dev/null || true)"
+          [[ -n "$download_url" ]] || download_url="$url"
+          provider_name="$(python3 bin/packaging/deadzone_source_preflight.py --provider-file-name "$download_url" 2>/dev/null || true)"
+          if [[ "$provider_name" =~ ^[A-Za-z0-9._+-]+\.(zip|tgz|tar\.gz)$ ]]; then archive="$provider_name"; fi
+          dl_dir="$PWD/.deadzone-download"
+          rm -rf "$dl_dir"; mkdir -p "$dl_dir"
           aria2c --max-download-limit=1024M --file-allocation=none -s10 -x10 -j10 \
-            --console-log-level=warn --summary-interval=0 --download-result=hide "$url"
-          [[ -s "$archive" ]] || { dz_error "Downloaded ROM is missing or empty"; exit 1; }
-          unzip -tq "$archive" >/dev/null || { dz_error "Downloaded ROM archive is corrupt"; exit 1; }
+            --console-log-level=warn --summary-interval=0 --download-result=hide \
+            --content-disposition=false --allow-overwrite=false \
+            --max-tries=5 --retry-wait=10 --timeout=60 --connect-timeout=30 \
+            --dir="$dl_dir" --out="$archive" "$download_url"
+          if [[ ! -s "$dl_dir/$archive" ]]; then
+            mapfile -t produced < <(find "$dl_dir" -maxdepth 1 -type f ! -name '*.aria2' -print)
+            if (( ${#produced[@]} == 1 && -s "${produced[0]}" )); then mv -- "${produced[0]}" "$dl_dir/$archive"; fi
+          fi
+          [[ -s "$dl_dir/$archive" ]] || { dz_error "Downloaded ROM is missing or empty"; printf 'Download diagnostics: url_name=%s provider_name=%s files=%s\n' "$archive" "${provider_name:-}" "$(find "$dl_dir" -maxdepth 1 -type f -printf '%f:%s ' 2>/dev/null)" >> "$DEADZONE_LOG_FILE"; exit 1; }
+          mv -- "$dl_dir/$archive" "$PWD/$archive"; rmdir "$dl_dir" 2>/dev/null || true
+          if ! python3 bin/packaging/deadzone_source_preflight.py "$archive" >> "$DEADZONE_LOG_FILE" 2>&1; then
+            { printf 'Download diagnostics: '; head -c 16 "$archive" | od -An -tx1 | tr -d '\n'; printf ' size=%s\n' "$(stat -c %s "$archive")"; } >> "$DEADZONE_LOG_FILE"
+            dz_error "Downloaded ROM failed archive preflight (see build_action.log)"; exit 1
+          fi
           printf '%s\n' "$archive" > "$GITHUB_WORKSPACE/.deadzone-source-archive"
           dz_passed "ROM archive integrity" "$(dz_human_size "$(stat -c %s "$archive")")"
 
