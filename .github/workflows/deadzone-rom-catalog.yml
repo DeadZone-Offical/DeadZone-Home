@@ -23,6 +23,8 @@ jobs:
                   req = urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0 (compatible; DeadZoneBot/1.0)'})
                   with urllib.request.urlopen(req,timeout=15) as f:
                       page = f.read(4000000).decode('utf8','replace')
+                      if 'sourceforge' in url and 'files/' in url:
+                          print('catalog relative link examples', [link[:190] for link in re.findall(r'href="([^"]+)"', page) if 'HyperOS' in link and ('/download' in link or link.endswith('/'))][:4])
                       print(url,f.status,f.url[:170],len(page),'posts',page.count('data-post='),'cursor',re.findall('data-before="([0-9]+)"',page)[:1],'archives',len(re.findall(r'\.(?:zip|tgz)',page)), 'samples',re.findall(r'href="(https?://[^"<> ?]+?\.(?:zip|tgz)|/projects/xiaomi-eu-multilang-miui-roms/[^"<>?]+?/download)"',page)[:2])
               except Exception as e:
                   print(url, str(e)[:90])
