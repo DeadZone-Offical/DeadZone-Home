@@ -547,9 +547,10 @@ jobs:
           fi
           bot_username="$(jq -r '.bot.username // "unknown"' "${response_body}")"
           bot_id="$(jq -r '.bot.id // 0' "${response_body}")"
+          # Bot 1115db3 uses Worker-compatible fetch and reports HTTP counts per provider.
           # Report aggregate catalog coverage only. Upstream outages do not break the webhook.
           jq -c '{menu, rom_sources}' "${response_body}"
-          if ! jq -e '.menu.failed == 0 and .rom_sources.zircon_recovery > 0 and .rom_sources.zircon_fastboot > 0 and .rom_sources.eu_devices > 0' "${response_body}" >/dev/null; then
+          if ! jq -e '.menu.failed == 0 and .rom_sources.zircon_recovery > 0 and .rom_sources.zircon_fastboot > 0 and .rom_sources.eu_devices > 0 and .rom_sources.vermeer_eu > 0' "${response_body}" >/dev/null; then
             echo "::warning::Check Telegram command registration and ROM catalog coverage."
           fi
           echo "Telegram webhook registered via Worker admin route."
