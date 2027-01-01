@@ -531,7 +531,7 @@ jobs:
               -X POST \
               -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
               -H 'Content-Type: application/json' \
-              --data "$(printf '{"url":"%s","drop_pending_updates":false,"allowed_updates":["message","edited_message","callback_query"]}' "${webhook_url}")" \
+              --data "$(printf '{"url":"%s","drop_pending_updates":false,"check_rom_sources":true,"allowed_updates":["message","edited_message","callback_query"]}' "${webhook_url}")" \
               "${WORKER_URL%/}/admin/register-webhook"
           )"
           echo "  worker responded HTTP ${http_code}"
@@ -547,6 +547,11 @@ jobs:
           fi
           bot_username="$(jq -r '.bot.username // "unknown"' "${response_body}")"
           bot_id="$(jq -r '.bot.id // 0' "${response_body}")"
+          # Report aggregate catalog coverage only. Upstream outages do not break the webhook.
+          jq -c '{menu, rom_sources}' "${response_body}"
+          if ! jq -e '.menu.failed == 0 and .rom_sources.zircon_recovery > 0 and .rom_sources.zircon_fastboot > 0 and .rom_sources.eu_devices > 0' "${response_body}" >/dev/null; then
+            echo "::warning::Check Telegram command registration and ROM catalog coverage."
+          fi
           echo "Telegram webhook registered via Worker admin route."
           echo "  bot:    @${bot_username} (id=${bot_id})"
           echo "  url:    ${webhook_url}"
