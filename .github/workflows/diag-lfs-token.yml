@@ -1,0 +1,50 @@
+name: diag-lfs-token
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Probe LFS upload tokens
+        env:
+          T_PORT_WRITE: ${{ secrets.PORT_WRITE_TOKEN }}
+          T_PRIVATE_READ: ${{ secrets.DEADZONE_PRIVATE_READ_TOKEN }}
+          T_GH: ${{ secrets.GH_TOKEN }}
+          T_ACTIONS: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os, json, urllib.request, urllib.error, hashlib
+          content=b"diag-lfs-probe\n"
+          oid=hashlib.sha256(content).hexdigest()
+          def probe(name, tok):
+              if not tok:
+                  print(name, "EMPTY"); return
+              print(name, "len", len(tok), "prefix", tok[:4])
+              url="https://github.com/DeadZone-Offical/DeadZone-xiaomi_Port.git/info/lfs/objects/batch"
+              payload={"operation":"upload","transfers":["basic"],"objects":[{"oid":oid,"size":len(content)}],"hash_algo":"sha256"}
+              req=urllib.request.Request(url, data=json.dumps(payload).encode(), headers={"Authorization":f"Bearer {tok}","Accept":"application/vnd.git-lfs+json","Content-Type":"application/vnd.git-lfs+json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r: resp=json.load(r)
+              except urllib.error.HTTPError as e:
+                  print(name, "BATCH_HTTP", e.code, e.read().decode()[:200]); return
+              except Exception as e:
+                  print(name, "BATCH_ERR", repr(e)); return
+              obj=resp["objects"][0]
+              if "actions" not in obj:
+                  print(name, "BATCH_NO_ACTION", obj); return
+              up=obj["actions"]["upload"]
+              put=urllib.request.Request(up["href"], data=content, method="PUT", headers=dict(up.get("header",{})))
+              try:
+                  with urllib.request.urlopen(put, timeout=30) as r: print(name, "PUT_OK", r.status)
+              except urllib.error.HTTPError as e:
+                  print(name, "PUT_HTTP", e.code, e.read().decode()[:300])
+              except Exception as e:
+                  print(name, "PUT_ERR", repr(e))
+          probe("PORT_WRITE_TOKEN", os.environ.get("T_PORT_WRITE",""))
+          probe("DEADZONE_PRIVATE_READ_TOKEN", os.environ.get("T_PRIVATE_READ",""))
+          probe("GH_TOKEN_SECRET", os.environ.get("T_GH",""))
+          probe("GITHUB_TOKEN", os.environ.get("T_ACTIONS",""))
+          PY
