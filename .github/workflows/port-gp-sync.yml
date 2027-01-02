@@ -140,5 +140,50 @@ jobs:
           git add -A
           if git diff --cached --quiet; then echo "No changes to publish"; exit 0; fi
           git -c user.name="DeadZone" -c user.email="noreply@deadzone.invalid" commit -qm "feat(port): sync GamingPlus engine ${{ inputs.gp_sha }} preserving two-ROM Port contracts"
+          # Pre-upload LFS objects via the Batch API: runner git-lfs (3.8.1)
+          # PUTs large objects to alambic media URLs and gets HTTP 501
+          # ("LFS: Not Implemented") while a plain Batch API upload of the
+          # same objects succeeds; the push below then finds them present.
+          python3 - <<'PYEOF'
+          import os, json, urllib.request, pathlib
+          tok = os.environ["GH_TOKEN"]
+          base = pathlib.Path(".git/lfs/objects")
+          objs = []
+          if base.is_dir():
+              for p in base.rglob("*"):
+                  if p.is_file() and len(p.name) == 64 and all(c in "0123456789abcdef" for c in p.name):
+                      objs.append((p.name, p))
+          print(f"LFS pre-upload candidates: {len(objs)}")
+          for oid, p in sorted(objs):
+              size = p.stat().st_size
+              payload = {"operation": "upload", "transfers": ["basic"],
+                         "objects": [{"oid": oid, "size": size}], "hash_algo": "sha256"}
+              req = urllib.request.Request(
+                  "https://github.com/DeadZone-Offical/DeadZone-xiaomi_Port.git/info/lfs/objects/batch",
+                  data=json.dumps(payload).encode(),
+                  headers={"Authorization": f"Bearer {tok}",
+                           "Accept": "application/vnd.git-lfs+json",
+                           "Content-Type": "application/vnd.git-lfs+json"})
+              with urllib.request.urlopen(req, timeout=120) as r:
+                  resp = json.load(r)
+              obj = resp["objects"][0]
+              if "actions" not in obj:
+                  print(oid, "already on server")
+                  continue
+              up = obj["actions"]["upload"]
+              headers = dict(up.get("header", {}))
+              headers["Content-Length"] = str(size)
+              put = urllib.request.Request(up["href"], data=p.read_bytes(), method="PUT", headers=headers)
+              with urllib.request.urlopen(put, timeout=1800) as r:
+                  print(oid, "PUT", r.status)
+              if "verify" in obj["actions"]:
+                  ver = obj["actions"]["verify"]
+                  vreq = urllib.request.Request(ver["href"],
+                      data=json.dumps({"oid": oid, "size": size}).encode(),
+                      method="POST", headers=dict(ver.get("header", {})))
+                  with urllib.request.urlopen(vreq, timeout=300) as r:
+                      print(oid, "VERIFY", r.status)
+          print("LFS pre-upload done")
+          PYEOF
           GIT_TERMINAL_PROMPT=0 git -c http.extraHeader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" push origin main
           echo "Published $(git rev-parse HEAD)" >> ../evidence/inventory.txt
