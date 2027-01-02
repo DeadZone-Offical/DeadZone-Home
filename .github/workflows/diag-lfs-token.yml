@@ -8,69 +8,62 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Probe large LFS upload paths
+      - name: Pre-upload LFS then git-lfs push
         env:
           T_PORT_WRITE: ${{ secrets.PORT_WRITE_TOKEN }}
         run: |
           set -x
-          git lfs version || true
           python3 - <<'PY'
-          import os
-          # 160MB patterned file for direct-API probe
-          pat=b"deadzone-diag-pattern-"
+          pat=b"deadzone-diag-three-"
           chunk=pat*65536
-          with open("/tmp/big1.bin","wb") as f:
+          with open("/tmp/big3.bin","wb") as f:
               n=0
               while n < 160_000_000:
                   f.write(chunk); n+=len(chunk)
-          with open("/tmp/big2.bin","wb") as f:
-              n=0
-              chunk2=(b"deadzone-diag-two-")*65536
-              while n < 160_000_000:
-                  f.write(chunk2); n+=len(chunk2)
-          print("generated")
+          print("generated big3")
           PY
-          ls -lh /tmp/big1.bin /tmp/big2.bin
-          sha256sum /tmp/big1.bin /tmp/big2.bin
           python3 - <<'PY'
           import os, json, urllib.request, urllib.error, hashlib
           tok=os.environ["T_PORT_WRITE"]
-          path="/tmp/big1.bin"
+          path="/tmp/big3.bin"
           data=open(path,"rb").read()
           oid=hashlib.sha256(data).hexdigest(); size=len(data)
-          print("direct oid",oid,"size",size)
+          print("preupload oid",oid,"size",size)
           url="https://github.com/DeadZone-Offical/DeadZone-xiaomi_Port.git/info/lfs/objects/batch"
           payload={"operation":"upload","transfers":["basic"],"objects":[{"oid":oid,"size":size}],"hash_algo":"sha256"}
           req=urllib.request.Request(url, data=json.dumps(payload).encode(), headers={"Authorization":f"Bearer {tok}","Accept":"application/vnd.git-lfs+json","Content-Type":"application/vnd.git-lfs+json"})
           with urllib.request.urlopen(req, timeout=60) as r: resp=json.load(r)
-          print("batch transfers field:", resp.get("transfers"))
           obj=resp["objects"][0]
-          print("batch object keys:", list(obj.keys()))
+          print("batch object:", {k: (list(v.keys()) if isinstance(v,dict) else v) for k,v in obj.items()})
           if "actions" in obj:
               up=obj["actions"]["upload"]
               headers=dict(up.get("header",{}))
               headers["Content-Length"]=str(size)
               put=urllib.request.Request(up["href"], data=data, method="PUT", headers=headers)
-              try:
-                  with urllib.request.urlopen(put, timeout=300) as r: print("DIRECT_PUT_OK", r.status)
-              except urllib.error.HTTPError as e:
-                  print("DIRECT_PUT_HTTP", e.code, e.read().decode()[:500])
+              with urllib.request.urlopen(put, timeout=300) as r: print("PREUPLOAD_PUT_OK", r.status)
+              if "verify" in obj["actions"]:
+                  ver=obj["actions"]["verify"]
+                  vreq=urllib.request.Request(ver["href"], data=json.dumps({"oid":oid,"size":size}).encode(), method="POST", headers=dict(ver.get("header",{})))
+                  try:
+                      with urllib.request.urlopen(vreq, timeout=60) as r: print("VERIFY_OK", r.status, r.read()[:200])
+                  except urllib.error.HTTPError as e:
+                      print("VERIFY_HTTP", e.code, e.read().decode()[:300])
           else:
-              print("DIRECT_BATCH_NO_ACTION", obj)
+              print("PREUPLOAD_ALREADY_EXISTS")
           PY
-          echo ===GITLFS_PUSH_PROBE===
           rm -rf /tmp/lfstest && mkdir -p /tmp/lfstest && cd /tmp/lfstest
           git init -q -b main
           git config user.email diag@deadzone.invalid; git config user.name diag
           git lfs install --local
-          git lfs track "big2.bin"
-          cp /tmp/big2.bin .
-          git add .gitattributes big2.bin
-          git commit --trailer "Co-authored-by: Grok Build <cursoragent@cursor.com>" -qm "diag lfs large push"
+          git lfs track "big3.bin"
+          cp /tmp/big3.bin .
+          git add .gitattributes big3.bin
+          git commit --trailer "Co-authored-by: Grok Build <cursoragent@cursor.com>" -qm "diag lfs preuploaded push"
           git remote add origin https://github.com/DeadZone-Offical/DeadZone-xiaomi_Port.git
           BR="diag-lfs-${{ github.run_id }}"
-          echo "branch=$BR"
-          GIT_TERMINAL_PROMPT=0 git -c http.extraHeader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$T_PORT_WRITE" | base64 -w0)" push origin HEAD:refs/heads/$BR && echo GITLFS_PUSH_OK || echo GITLFS_PUSH_FAILED
-          if git ls-remote origin "refs/heads/$BR" | grep -q .; then
+          GIT_TERMINAL_PROMPT=0 git -c http.extraHeader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$T_PORT_WRITE" | base64 -w0)" push origin HEAD:refs/heads/$BR && echo GITLFS_PUSH_AFTER_PREUPLOAD_OK || echo GITLFS_PUSH_AFTER_PREUPLOAD_FAILED
+          if GIT_TERMINAL_PROMPT=0 git -c http.extraHeader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$T_PORT_WRITE" | base64 -w0)" ls-remote origin "refs/heads/$BR" | grep -q .; then
             GIT_TERMINAL_PROMPT=0 git -c http.extraHeader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$T_PORT_WRITE" | base64 -w0)" push origin --delete refs/heads/$BR && echo BRANCH_DELETED || echo BRANCH_DELETE_FAILED
+          else
+            echo NO_BRANCH_TO_DELETE
           fi
